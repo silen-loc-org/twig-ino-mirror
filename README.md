@@ -14,20 +14,33 @@ Ino determines multiple versions simultaneously:
 - **Commit date**
 - **Commit hash**
 
-### Where does it come in?
+### Commands
+
+#### Release
+Run `ino` (or `ino auto`) to automatically bump the package version based on the
+latest conventional commit, build and push the Docker image if a `Dockerfile`
+exists in the project root, then commit and push the release. Breaking changes
+(`!` or `BREAKING CHANGE:`) bump major; `feat` and `perf` bump minor; other
+messages default to patch.
+
+Choose a bump explicitly with `ino patch`, `ino minor`, or `ino major`. Each
+command performs the same release flow. When a `Dockerfile` is present, it must
+declare the image name with a `LABEL remote="owner/image"`; Docker Buildx and
+authentication to that image's registry are then required. A git remote/current
+branch ready for `git push` is always required.
 
 #### Output all versions
-Run `ino` (or `ino new`) to determine and output all version formats at once.
+Run `ino new` to print the package semver, commit-count autoincrement, latest
+commit date, and full commit hash.
 
 #### Run commands with injected version environment variables
-Run `ino exec <command>` to execute any command with all determined versions injected into its environment.
+Run `ino exec <command...>` to execute a command with all determined versions
+injected into its environment. Both the `INO_*` and `VERSION_*` forms are set:
+`INO_VERSION`/`VERSION`, `INO_SEMVER`/`VERSION_SEMVER`,
+`INO_AUTOINCREMENT`/`VERSION_AUTOINCREMENT`, `INO_COMMIT_DATE`/
+`VERSION_COMMIT_DATE`, and `INO_COMMIT_HASH`/`VERSION_COMMIT_HASH`.
 
 Example:
 ```bash
 ino exec npm run build
 ```
-
-### Commands
-
-- `ino new` (default when run as `ino` alone): Outputs all determined versions (semantic versioning, autoincrement, commit date, commit hash).
-- `ino exec <command...>`: Executes a command with all determined versions injected as environment variables.

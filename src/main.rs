@@ -1,9 +1,14 @@
 use clap::{Parser, Subcommand};
+use std::error::Error;
 
 mod commands;
 
 #[derive(Parser)]
-#[command(name = "ino", version, about = "Tool to create version names, tags and numbers")]
+#[command(
+    name = "ino",
+    version,
+    about = "Tool to create version names, tags and numbers"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
@@ -19,13 +24,36 @@ enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
+    /// Automatically bump the version from the latest conventional commit and release
+    #[command(alias = "release")]
+    Auto,
+    /// Bump the patch version and release
+    Patch,
+    /// Bump the minor version and release
+    Minor,
+    /// Bump the major version and release
+    Major,
 }
 
 fn main() {
+    if let Err(error) = run() {
+        eprintln!("ino: {error}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<(), Box<dyn Error>> {
     let cli = Cli::parse();
 
-    match cli.command.unwrap_or(Commands::New) {
-        Commands::New => commands::new::run(),
-        Commands::Exec { command } => commands::exec::run(&command),
+    // Running `ino` with no subcommand is the convenient automatic release mode.
+    match cli.command.unwrap_or(Commands::Auto) {
+        Commands::New => commands::new::run()?,
+        Commands::Exec { command } => commands::exec::run(&command)?,
+        Commands::Auto => commands::release::run(commands::new::Bump::Auto)?,
+        Commands::Patch => commands::release::run(commands::new::Bump::Patch)?,
+        Commands::Minor => commands::release::run(commands::new::Bump::Minor)?,
+        Commands::Major => commands::release::run(commands::new::Bump::Major)?,
     }
+
+    Ok(())
 }
