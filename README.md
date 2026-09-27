@@ -33,6 +33,10 @@ branch ready for `git push` is always required.
 Run `ino new` to print the package semver, commit-count autoincrement, latest
 commit date, and full commit hash.
 
+#### Dockerfile guidance
+Run `ino skill` to print Markdown guidance for creating a root `Dockerfile`,
+including how to determine the image name for its required `LABEL remote`.
+
 #### Run commands with injected version environment variables
 Run `ino exec <command...>` to execute a command with all determined versions
 injected into its environment. Both the `INO_*` and `VERSION_*` forms are set:

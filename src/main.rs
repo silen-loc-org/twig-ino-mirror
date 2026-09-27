@@ -18,6 +18,8 @@ struct Cli {
 enum Commands {
     /// Output all determined versions
     New,
+    /// Print guidance for creating a Dockerfile
+    Skill,
     /// Execute a command with versions injected as environment variables
     Exec {
         /// Command to execute
@@ -48,6 +50,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     // Running `ino` with no subcommand is the convenient automatic release mode.
     match cli.command.unwrap_or(Commands::Auto) {
         Commands::New => commands::new::run()?,
+        Commands::Skill => commands::skill::run()?,
         Commands::Exec { command } => commands::exec::run(&command)?,
         Commands::Auto => commands::release::run(commands::new::Bump::Auto)?,
         Commands::Patch => commands::release::run(commands::new::Bump::Patch)?,
