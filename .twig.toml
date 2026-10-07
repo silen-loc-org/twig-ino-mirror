@@ -14,6 +14,6 @@
 # Whether the repository is private (read operations require authentication).
 #private = false
 
-[present]
+#[present]
 # Markdown files to include in the presentation view.
 #files = []
