@@ -1,0 +1,64 @@
+use std::{error::Error, fmt};
+
+#[derive(Debug)]
+pub enum OnceError {
+    Docker(String),
+    InvalidNamespace(String),
+    InvalidMetadata(String),
+    ApplicationNotFound(String),
+    ApplicationNotRunning(String),
+    CommandExit(i32),
+    Io(String),
+    InvalidBackup(String),
+}
+
+impl fmt::Display for OnceError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Docker(message) => write!(formatter, "Docker: {message}"),
+            Self::InvalidNamespace(name) => write!(
+                formatter,
+                "invalid namespace {name:?}: use lowercase letters, digits, and hyphens, starting with a letter or digit"
+            ),
+            Self::InvalidMetadata(message) => write!(formatter, "invalid Once metadata: {message}"),
+            Self::ApplicationNotFound(host) => {
+                write!(formatter, "no application found at host {host:?}")
+            }
+            Self::ApplicationNotRunning(host) => {
+                write!(formatter, "application at host {host:?} is not running")
+            }
+            Self::CommandExit(code) => write!(formatter, "command exited with status {code}"),
+            Self::Io(message) => write!(formatter, "I/O: {message}"),
+            Self::InvalidBackup(message) => write!(formatter, "invalid backup archive: {message}"),
+        }
+    }
+}
+
+impl Error for OnceError {}
+
+impl OnceError {
+    pub fn exit_code(&self) -> Option<i32> {
+        match self {
+            Self::CommandExit(code) => Some(*code),
+            _ => None,
+        }
+    }
+}
+
+impl From<bollard::errors::Error> for OnceError {
+    fn from(error: bollard::errors::Error) -> Self {
+        Self::Docker(error.to_string())
+    }
+}
+
+impl From<serde_json::Error> for OnceError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::InvalidMetadata(error.to_string())
+    }
+}
+
+impl From<std::io::Error> for OnceError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error.to_string())
+    }
+}

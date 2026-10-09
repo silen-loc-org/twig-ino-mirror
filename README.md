@@ -48,3 +48,68 @@ Example:
 ```bash
 ino exec npm run build
 ```
+
+#### Manage applications with Once-compatible commands
+
+`ino once` is a native Rust port of the non-interactive Once CLI, targeting
+Basecamp Once v0.3.4. It talks directly to Docker Engine and does not invoke or
+require the upstream `once` executable. It discovers apps managed by Once in
+the same Docker namespace (default: `once`), using their existing container
+metadata and persistent volumes; no adoption or redeployment is needed. Run
+Ino on the host with access to the same Docker daemon and namespace.
+
+The Once TUI, dashboard, and interactive first-run installer are not included.
+Running `ino once` with no subcommand prints help. `ino` with no subcommand
+continues to perform its existing automatic release.
+
+Examples:
+
+```bash
+# Inspect and operate on existing apps
+ino once list
+ino once start books.example.com
+ino once exec books.example.com bin/rails console
+
+# Deploy an image through Once's proxy and persistent-storage conventions
+ino once deploy ghcr.io/basecamp/writebook:latest \
+  --host books.example.com \
+  --env RAILS_LOG_TO_STDOUT=true \
+  --backup-path /var/backups/writebook \
+  --auto-backup
+
+# Back up, restore, and update settings/image
+ino once backup books.example.com ./writebook.tar.gz
+ino once restore ./writebook.tar.gz
+ino once update books.example.com --smtp-server smtp.example.com
+
+# Removal preserves app data unless explicitly requested
+ino once remove books.example.com
+ino once remove books.example.com --remove-data
+ino once teardown --remove-data
+```
+
+Deploy/update settings support the Once-compatible hostname/TLS, environment,
+SMTP, CPU/memory, automatic update/backup, backup path, and registry credential
+flags. Use `--registry-password-stdin` to avoid putting a registry password in
+the command line. Key operations are available as `ino once keys reset` and
+`ino once keys set`.
+
+Background tasks run every five minutes when installed as a system service.
+Use `ino once background run --once --no-self-update` for a single foreground
+check. Eligible app image updates and automatic backups are attempted at most
+once every 24 hours, with backup retention trimmed to 30 days. Installing the
+service requires root. If an upstream Once background
+service already exists, Ino refuses to start a second scheduler; explicitly
+use `ino once background install --take-over-once` to stop/disable that service
+before installing Ino's. Uninstalling Ino does not silently re-enable Once.
+
+`ino once self-update` runs Cargo installation from the Git URL in
+`[package].repository` by default. Set `INO_SELF_UPDATE_SCRIPT` to execute a
+dedicated update script instead. The registry crate named `ino` is unrelated
+and is never used.
+
+The app proxy image `basecamp/kamal-proxy:once-01` and Docker Engine are
+required for deployment and routing. The compatibility target is pinned to
+Once v0.3.4; this port does not currently implement upstream's interactive UI.
+See [`docs/once-cli.md`](docs/once-cli.md) for the complete command, flag,
+compatibility, backup/restore, and background-service reference.

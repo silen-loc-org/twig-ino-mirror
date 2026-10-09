@@ -35,12 +35,15 @@ enum Commands {
     Minor,
     /// Bump the major version and release
     Major,
+    /// Manage Once-compatible applications
+    Once(Box<commands::once::cli::OnceCli>),
 }
 
 fn main() {
     if let Err(error) = run() {
+        let exit_code = commands::once::exit_code(error.as_ref()).unwrap_or(1);
         eprintln!("ino: {error}");
-        std::process::exit(1);
+        std::process::exit(exit_code);
     }
 }
 
@@ -56,6 +59,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         Commands::Patch => commands::release::run(commands::new::Bump::Patch)?,
         Commands::Minor => commands::release::run(commands::new::Bump::Minor)?,
         Commands::Major => commands::release::run(commands::new::Bump::Major)?,
+        Commands::Once(cli) => commands::once::run(*cli)?,
     }
 
     Ok(())
