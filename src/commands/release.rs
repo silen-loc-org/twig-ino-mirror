@@ -654,7 +654,9 @@ mod tests {
 
         let root = parse_image_metadata(include_str!("../../Dockerfile")).unwrap();
         assert_eq!(root.remote, "silenloc/ino");
-        assert!(root.deployment.is_none());
+        let deployment = root.deployment.unwrap();
+        assert_eq!(deployment.server.as_str(), "https://ino.silenlocatelli.ch/");
+        assert_eq!(deployment.host, "ino.silenlocatelli.ch");
     }
 
     #[derive(Clone)]

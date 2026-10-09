@@ -1,15 +1,15 @@
 [package]
 name = "ino"
-version = "0.5.9"
+version = "0.5.10"
 edition = "2024"
 repository = "https://twig.silenlocatelli.ch/twig/ino"
 
 [dependencies]
-actix-web = "4"
+actix-web = { version = "4", default-features = false, features = ["http2", "macros"] }
 base64 = "0.22"
 bollard = "0.21.1"
 clap = { version = "4.6.6", features = ["derive"] }
-crossterm = "0.29"
+crossterm = { version = "0.29", default-features = false }
 flate2 = "1.0"
 futures-util = "0.3"
 git2 = "0.21.0"
