@@ -2,6 +2,14 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+fn null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 pub const ONCE_LABEL: &str = "once";
 pub const SERVER_LABEL: &str = "ino.server";
 pub const SERVER_APP_NAME: &str = "ino-server";
@@ -27,19 +35,19 @@ pub struct AppSettings {
     pub host: String,
     #[serde(default, rename = "disableTLS")]
     pub disable_tls: bool,
-    #[serde(default, rename = "env")]
+    #[serde(default, rename = "env", deserialize_with = "null_default")]
     pub env_vars: HashMap<String, String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub smtp: SmtpSettings,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub resources: ContainerResources,
     #[serde(default, rename = "autoUpdate")]
     pub auto_update: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub backup: BackupSettings,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub keys: Keys,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub registry: RegistrySettings,
 }
 
@@ -303,6 +311,22 @@ mod tests {
         assert!(value.get("autoUpdate").is_some());
         assert_eq!(value["resources"]["memoryMB"], 2048);
         assert_eq!(value["env"]["APP_MODE"], "production");
+    }
+
+    #[test]
+    fn app_settings_treat_null_once_metadata_objects_as_empty_defaults() {
+        let settings: AppSettings = serde_json::from_str(
+            r#"{"name":"writer","env":null,"smtp":null,"resources":null,"backup":null,"keys":null,"registry":null}"#,
+        )
+        .unwrap();
+
+        assert_eq!(settings.name, "writer");
+        assert!(settings.env_vars.is_empty());
+        assert_eq!(settings.smtp, super::SmtpSettings::default());
+        assert_eq!(settings.resources, super::ContainerResources::default());
+        assert_eq!(settings.backup, super::BackupSettings::default());
+        assert_eq!(settings.keys, super::Keys::default());
+        assert_eq!(settings.registry, super::RegistrySettings::default());
     }
 
     #[test]

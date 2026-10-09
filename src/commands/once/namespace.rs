@@ -238,6 +238,29 @@ mod tests {
     }
 
     #[test]
+    fn discovers_apps_with_null_once_settings_fields() {
+        let (apps, _) = restore_records(
+            "once",
+            vec![ContainerRecord {
+                id: "container".into(),
+                names: vec!["/once-app-writer".into()],
+                state: "running".into(),
+                created: 1,
+                labels: HashMap::from([(
+                    "once".into(),
+                    r#"{"name":"writer","host":"books.example.test","env":null,"smtp":null,"resources":null,"backup":null,"keys":null,"registry":null}"#.into(),
+                )]),
+            }],
+        )
+        .unwrap();
+
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].settings.name, "writer");
+        assert!(apps[0].settings.env_vars.is_empty());
+        assert_eq!(apps[0].settings.host, "books.example.test");
+    }
+
+    #[test]
     fn restores_the_internal_server_marker_without_putting_it_in_app_settings() {
         let settings = serde_json::json!({
             "name": "ino-server",
