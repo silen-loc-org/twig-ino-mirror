@@ -17,3 +17,9 @@
 # [present]
 # Markdown files to include in the presentation view.
 # files = []
+
+[scripts.install]
+name = "Install"
+scripts = [
+  { name = "Install Ino CLI", path = "scripts/install.sh", shell = "bash" },
+]
