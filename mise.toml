@@ -1,5 +1,16 @@
 
 
+[tools]
+rust = { version = "latest", components = ["clippy", "rustfmt"] }
 
 [tasks.install]
 run = "cargo install --path ."
+
+[tasks.verify]
+description = "Run formatting, Clippy, all tests, and documentation checks"
+run = [
+  "cargo fmt --all -- --check",
+  "cargo clippy --all-targets --all-features",
+  "cargo test --all-targets --all-features",
+  "cargo doc --all-features --no-deps",
+]

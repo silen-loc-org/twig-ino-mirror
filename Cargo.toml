@@ -1,6 +1,6 @@
 [package]
 name = "ino"
-version = "0.4.5"
+version = "0.5.0"
 edition = "2024"
 repository = "https://twig.silenlocatelli.ch/twig/ino"
 
@@ -26,6 +26,9 @@ tokio-util = { version = "0.7", features = ["io"] }
 
 [features]
 docker-tests = []
+
+[lints.clippy]
+pedantic = "warn"
 
 [[test]]
 name = "once_docker"
