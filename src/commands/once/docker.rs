@@ -11,7 +11,7 @@ use bollard::{
         ContainerArchiveInfoOptionsBuilder, CreateContainerOptionsBuilder,
         CreateImageOptionsBuilder, DownloadFromContainerOptionsBuilder,
         ListContainersOptionsBuilder, ListNetworksOptionsBuilder, ListVolumesOptionsBuilder,
-        UploadToContainerOptionsBuilder,
+        LogsOptionsBuilder, UploadToContainerOptionsBuilder,
     },
 };
 
@@ -24,6 +24,20 @@ pub struct ContainerRecord {
     pub state: String,
     pub created: i64,
     pub labels: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapturedExec {
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundedLogs {
+    pub output: String,
+    pub truncated: bool,
 }
 
 pub struct DockerEngine {
@@ -244,11 +258,32 @@ impl DockerEngine {
         })
     }
 
+    pub async fn image_exists(&self, image: &str) -> Result<bool, OnceError> {
+        match self.client.inspect_image(image).await {
+            Ok(_) => Ok(true),
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => Ok(false),
+            Err(error) => Err(OnceError::Docker(error.to_string())),
+        }
+    }
+
     pub async fn container_image_id(&self, container_id: &str) -> Result<String, OnceError> {
         let container = self.client.inspect_container(container_id, None).await?;
         container
             .image
             .ok_or_else(|| OnceError::Docker("Docker returned no container image ID".into()))
+    }
+
+    pub async fn container_environment(
+        &self,
+        container_id: &str,
+    ) -> Result<Vec<String>, OnceError> {
+        let container = self.client.inspect_container(container_id, None).await?;
+        Ok(container
+            .config
+            .and_then(|config| config.env)
+            .unwrap_or_default())
     }
 
     pub async fn start_container(&self, container_id: &str) -> Result<(), OnceError> {
@@ -411,6 +446,142 @@ impl DockerEngine {
         }
         let inspect = self.client.inspect_exec(&exec.id).await?;
         Ok((inspect.exit_code.unwrap_or_default() as i32, text))
+    }
+
+    pub async fn exec_capture_bounded(
+        &self,
+        container_id: &str,
+        command: &[String],
+        max_bytes: usize,
+    ) -> Result<CapturedExec, OnceError> {
+        let exec = self
+            .client
+            .create_exec(
+                container_id,
+                CreateExecOptions::<String> {
+                    cmd: Some(command.to_vec()),
+                    attach_stdout: Some(true),
+                    attach_stderr: Some(true),
+                    tty: Some(false),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        let response = self
+            .client
+            .start_exec(
+                &exec.id,
+                Some(StartExecOptions {
+                    detach: false,
+                    tty: false,
+                    output_capacity: None,
+                }),
+            )
+            .await?;
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut remaining = max_bytes;
+        let mut truncated = false;
+        if let StartExecResults::Attached { mut output, .. } = response {
+            use futures_util::StreamExt;
+            while let Some(result) = output.next().await {
+                let log = result?;
+                let (destination, message) = match log {
+                    bollard::container::LogOutput::StdOut { message }
+                    | bollard::container::LogOutput::Console { message } => (&mut stdout, message),
+                    bollard::container::LogOutput::StdErr { message } => (&mut stderr, message),
+                    bollard::container::LogOutput::StdIn { .. } => continue,
+                };
+                append_capped(destination, &message, &mut remaining, &mut truncated);
+                if remaining == 0 && truncated {
+                    break;
+                }
+            }
+        }
+
+        let inspect = self.client.inspect_exec(&exec.id).await?;
+        let exit_code = inspect
+            .exit_code
+            .unwrap_or_default()
+            .try_into()
+            .unwrap_or(i32::MAX);
+        Ok(CapturedExec {
+            exit_code,
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            truncated,
+        })
+    }
+
+    pub async fn logs_bounded(
+        &self,
+        container_id: &str,
+        tail: u16,
+        max_bytes: usize,
+    ) -> Result<BoundedLogs, OnceError> {
+        use futures_util::StreamExt;
+
+        let tail = tail.max(1).to_string();
+        let options = LogsOptionsBuilder::default()
+            .follow(false)
+            .stdout(true)
+            .stderr(true)
+            .tail(&tail)
+            .build();
+        let mut stream = self.client.logs(container_id, Some(options));
+        let mut output = Vec::new();
+        let mut remaining = max_bytes;
+        let mut truncated = false;
+        while let Some(result) = stream.next().await {
+            let message = match result? {
+                bollard::container::LogOutput::StdOut { message }
+                | bollard::container::LogOutput::StdErr { message }
+                | bollard::container::LogOutput::Console { message } => message,
+                bollard::container::LogOutput::StdIn { .. } => continue,
+            };
+            append_capped(&mut output, &message, &mut remaining, &mut truncated);
+            if remaining == 0 && truncated {
+                break;
+            }
+        }
+        Ok(BoundedLogs {
+            output: String::from_utf8_lossy(&output).into_owned(),
+            truncated,
+        })
+    }
+}
+
+fn append_capped(
+    destination: &mut Vec<u8>,
+    message: &[u8],
+    remaining: &mut usize,
+    truncated: &mut bool,
+) {
+    let length = message.len().min(*remaining);
+    destination.extend_from_slice(&message[..length]);
+    *remaining -= length;
+    if length < message.len() {
+        *truncated = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::append_capped;
+
+    #[test]
+    fn output_capture_caps_bytes_and_tracks_truncation() {
+        let mut output = Vec::new();
+        let mut remaining = 5;
+        let mut truncated = false;
+
+        append_capped(&mut output, b"abc", &mut remaining, &mut truncated);
+        append_capped(&mut output, b"def", &mut remaining, &mut truncated);
+
+        assert_eq!(output, b"abcde");
+        assert_eq!(remaining, 0);
+        assert!(truncated);
     }
 }
 

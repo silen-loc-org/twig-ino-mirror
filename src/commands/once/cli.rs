@@ -48,6 +48,32 @@ pub enum OnceCommand {
     Exec(ExecArgs),
     /// Print Ino and Once compatibility versions
     Version,
+    /// Run the Ino VPS management server
+    Server {
+        #[command(subcommand)]
+        command: ServerCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ServerCommand {
+    /// Install or reconcile the server app in the selected Once namespace
+    Setup(ServerSetupArgs),
+    /// Run the server inside its Once-managed container
+    Serve,
+}
+
+#[derive(Debug, Args)]
+pub struct ServerSetupArgs {
+    /// Public hostname served by the existing Once proxy
+    #[arg(long)]
+    pub host: String,
+    /// Server image tag (defaults to this ino binary's version)
+    #[arg(long)]
+    pub version: Option<String>,
+    /// Internal server port (defaults to 80)
+    #[arg(long, default_value_t = 80)]
+    pub port: u16,
 }
 
 #[derive(Debug, Args)]

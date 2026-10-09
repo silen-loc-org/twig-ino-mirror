@@ -1,6 +1,9 @@
 use std::io::IsTerminal;
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use bollard::models::{
     ContainerCreateBody, EndpointSettings, HostConfig, HostConfigLogConfig, Mount, MountType,
@@ -12,7 +15,7 @@ use super::{
     backup,
     cli::{KeysResetArgs, KeysSetArgs, SettingsFlags, UpdateArgs},
     error::OnceError,
-    model::{Keys, ONCE_LABEL},
+    model::{AppSummary, Keys, ONCE_LABEL, SERVER_APP_NAME, SERVER_LABEL},
     namespace::{Application, Namespace},
     proxy,
 };
@@ -45,17 +48,76 @@ pub fn list(namespace: &Namespace) {
     }
 }
 
+pub fn app_summaries(namespace: &Namespace) -> Vec<AppSummary> {
+    namespace
+        .applications
+        .iter()
+        .map(|app| app_summary(app, namespace.proxy_settings.as_ref()))
+        .collect()
+}
+
+fn app_summary(
+    app: &Application,
+    proxy_settings: Option<&super::model::ProxySettings>,
+) -> AppSummary {
+    let url = app.url(proxy_settings);
+    AppSummary {
+        name: app.settings.name.clone(),
+        host: app.settings.host.clone(),
+        image: app.settings.image.clone(),
+        running: app.running,
+        url: (!url.is_empty()).then_some(url),
+    }
+}
+
 pub async fn start(namespace: &Namespace, host: &str) -> Result<(), OnceError> {
+    start_inner(namespace, host, true).await
+}
+
+pub async fn start_api(namespace: &Namespace, host: &str) -> Result<(), OnceError> {
+    start_inner(namespace, host, false).await
+}
+
+async fn start_inner(
+    namespace: &Namespace,
+    host: &str,
+    print_result: bool,
+) -> Result<(), OnceError> {
     let app = application(namespace, host)?;
     namespace.engine.start_container(&app.container_id).await?;
-    println!("Started {host}");
+    if print_result {
+        println!("Started {host}");
+    }
     Ok(())
 }
 
 pub async fn stop(namespace: &Namespace, host: &str) -> Result<(), OnceError> {
+    stop_inner(namespace, host, true).await
+}
+
+pub async fn stop_api(namespace: &Namespace, host: &str) -> Result<(), OnceError> {
+    stop_inner(namespace, host, false).await
+}
+
+async fn stop_inner(
+    namespace: &Namespace,
+    host: &str,
+    print_result: bool,
+) -> Result<(), OnceError> {
     let app = application(namespace, host)?;
     namespace.engine.stop_container(&app.container_id).await?;
-    println!("Stopped {host}");
+    if print_result {
+        println!("Stopped {host}");
+    }
+    Ok(())
+}
+
+pub async fn restart_api(namespace: &Namespace, host: &str) -> Result<(), OnceError> {
+    let app = application(namespace, host)?;
+    if app.running {
+        namespace.engine.stop_container(&app.container_id).await?;
+    }
+    namespace.engine.start_container(&app.container_id).await?;
     Ok(())
 }
 
@@ -140,7 +202,8 @@ pub async fn restore(
         volume_name,
         volume_created,
         None,
-        "Restored",
+        Some("Restored"),
+        None,
     )
     .await
 }
@@ -233,6 +296,23 @@ pub async fn remove(
     host: &str,
     remove_data: bool,
 ) -> Result<(), OnceError> {
+    remove_inner(namespace, host, remove_data, true).await
+}
+
+pub async fn remove_api(
+    namespace: &mut Namespace,
+    host: &str,
+    remove_data: bool,
+) -> Result<(), OnceError> {
+    remove_inner(namespace, host, remove_data, false).await
+}
+
+async fn remove_inner(
+    namespace: &mut Namespace,
+    host: &str,
+    remove_data: bool,
+    print_result: bool,
+) -> Result<(), OnceError> {
     let app = application(namespace, host)?.clone();
     if namespace.proxy_settings.is_some() {
         proxy::remove(namespace, &app.settings.name).await?;
@@ -260,7 +340,9 @@ pub async fn remove(
         }
     }
     namespace.refresh().await?;
-    println!("Removed {host}");
+    if print_result {
+        println!("Removed {host}");
+    }
     Ok(())
 }
 
@@ -336,10 +418,56 @@ pub async fn exec(
     Ok(())
 }
 
+pub async fn exec_capture_api(
+    namespace: &Namespace,
+    host: &str,
+    command: &[String],
+    max_bytes: usize,
+) -> Result<super::docker::CapturedExec, OnceError> {
+    let app = application(namespace, host)?;
+    if command.is_empty() || command[0].is_empty() {
+        return Err(OnceError::Io("exec requires a command".into()));
+    }
+    namespace
+        .engine
+        .exec_capture_bounded(&app.container_id, command, max_bytes)
+        .await
+}
+
+pub async fn logs_api(
+    namespace: &Namespace,
+    host: &str,
+    tail: u16,
+    max_bytes: usize,
+) -> Result<super::docker::BoundedLogs, OnceError> {
+    let app = application(namespace, host)?;
+    namespace
+        .engine
+        .logs_bounded(&app.container_id, tail, max_bytes)
+        .await
+}
+
 pub async fn deploy(
     namespace: &mut Namespace,
     image: &str,
     flags: &SettingsFlags,
+) -> Result<(), OnceError> {
+    deploy_inner(namespace, image, flags, true).await
+}
+
+pub async fn deploy_api(
+    namespace: &mut Namespace,
+    image: &str,
+    flags: &SettingsFlags,
+) -> Result<(), OnceError> {
+    deploy_inner(namespace, image, flags, false).await
+}
+
+async fn deploy_inner(
+    namespace: &mut Namespace,
+    image: &str,
+    flags: &SettingsFlags,
+    print_result: bool,
 ) -> Result<(), OnceError> {
     if image.is_empty() {
         return Err(OnceError::Io("image is required".into()));
@@ -357,7 +485,7 @@ pub async fn deploy(
         .iter()
         .any(|app| app.settings.host == host)
     {
-        return Err(OnceError::Io(format!("hostname already in use: {host}")));
+        return Err(OnceError::HostConflict(host));
     }
 
     let mut settings = flags.build_settings(name.clone(), image, host.clone())?;
@@ -384,7 +512,79 @@ pub async fn deploy(
         volume_name,
         volume_created,
         None,
-        "Deployed",
+        print_result.then_some("Deployed"),
+        None,
+    )
+    .await
+}
+
+pub async fn setup_server(
+    namespace: &mut Namespace,
+    image: &str,
+    host: &str,
+    port: u16,
+    api_key: &str,
+) -> Result<(), OnceError> {
+    if image.is_empty() || host.is_empty() || port == 0 || api_key.is_empty() {
+        return Err(OnceError::Io(
+            "server image, host, port, and API key are required".into(),
+        ));
+    }
+    let previous = namespace
+        .applications
+        .iter()
+        .find(|app| app.is_server)
+        .cloned();
+    if namespace.applications.iter().any(|app| {
+        (app.settings.name == SERVER_APP_NAME || app.settings.host == host) && !app.is_server
+    }) {
+        return Err(OnceError::HostConflict(host.to_owned()));
+    }
+    namespace.setup().await?;
+
+    let mut settings = previous.as_ref().map_or_else(
+        || super::model::AppSettings {
+            name: SERVER_APP_NAME.to_owned(),
+            ..Default::default()
+        },
+        |app| app.settings.clone(),
+    );
+    SERVER_APP_NAME.clone_into(&mut settings.name);
+    settings.image = image.to_owned();
+    settings.host = host.to_owned();
+    settings.auto_update = false;
+    settings.env_vars.remove("INO_API_KEY");
+    settings
+        .env_vars
+        .insert("PORT".to_owned(), port.to_string());
+    if settings.keys == Keys::default() {
+        settings.keys.regenerate(true, true)?;
+    }
+
+    if !namespace.engine.image_exists(image).await? {
+        namespace.engine.pull_image(image).await?;
+    }
+    let volume_name = format!("{}-app-{SERVER_APP_NAME}", namespace.name);
+    let volume_created = namespace
+        .engine
+        .ensure_volume(
+            &volume_name,
+            HashMap::from([(
+                ONCE_LABEL.to_owned(),
+                serde_json::to_string(&settings.keys)?,
+            )]),
+        )
+        .await?;
+    deploy_with_volume(
+        namespace,
+        settings,
+        volume_name,
+        volume_created,
+        previous,
+        Some("Configured server"),
+        Some(ServerRuntime {
+            api_key: api_key.to_owned(),
+        }),
     )
     .await
 }
@@ -394,18 +594,46 @@ pub async fn update(
     current_host: &str,
     args: &UpdateArgs,
 ) -> Result<(), OnceError> {
+    update_inner(namespace, current_host, args, true).await
+}
+
+pub async fn update_api(
+    namespace: &mut Namespace,
+    current_host: &str,
+    args: &UpdateArgs,
+) -> Result<(), OnceError> {
+    update_inner(namespace, current_host, args, false).await
+}
+
+async fn update_inner(
+    namespace: &mut Namespace,
+    current_host: &str,
+    args: &UpdateArgs,
+    print_result: bool,
+) -> Result<(), OnceError> {
     let previous = application(namespace, current_host)?.clone();
     namespace.setup().await?;
-    let settings = args
+    let mut settings = args
         .settings
         .apply_changes(&previous.settings, args.image.as_deref())?;
+    let server_runtime = if previous.is_server {
+        settings.auto_update = false;
+        let key = namespace
+            .engine
+            .container_environment(&previous.container_id)
+            .await?
+            .into_iter()
+            .find_map(|entry| entry.strip_prefix("INO_API_KEY=").map(str::to_owned))
+            .filter(|key| !key.is_empty())
+            .ok_or_else(|| OnceError::Io("server runtime API key is unavailable".into()))?;
+        Some(ServerRuntime { api_key: key })
+    } else {
+        None
+    };
     if namespace.applications.iter().any(|app| {
         app.settings.host == settings.host && app.settings.name != previous.settings.name
     }) {
-        return Err(OnceError::Io(format!(
-            "hostname already in use: {}",
-            settings.host
-        )));
+        return Err(OnceError::HostConflict(settings.host));
     }
 
     let registry = (!settings.registry.username.is_empty()).then_some(&settings.registry);
@@ -431,7 +659,8 @@ pub async fn update(
         volume_name,
         volume_created,
         Some(previous),
-        "Updated",
+        print_result.then_some("Updated"),
+        server_runtime,
     )
     .await;
 
@@ -450,7 +679,7 @@ pub async fn auto_update(namespace: &mut Namespace, app_name: &str) -> Result<bo
         .find(|app| app.settings.name == app_name)
         .cloned()
         .ok_or_else(|| OnceError::ApplicationNotFound(app_name.to_owned()))?;
-    if !previous.running || !previous.settings.auto_update {
+    if previous.is_server || !previous.running || !previous.settings.auto_update {
         return Ok(false);
     }
     namespace.setup().await?;
@@ -486,7 +715,8 @@ pub async fn auto_update(namespace: &mut Namespace, app_name: &str) -> Result<bo
         volume_name,
         volume_created,
         Some(previous),
-        "Updated",
+        Some("Updated"),
+        None,
     )
     .await?;
     Ok(true)
@@ -555,7 +785,8 @@ async fn redeploy_keys(
         volume_name,
         volume_created,
         Some(previous),
-        action,
+        Some(action),
+        None,
     )
     .await
 }
@@ -566,48 +797,13 @@ async fn deploy_with_volume(
     volume_name: String,
     volume_created: bool,
     previous: Option<Application>,
-    action: &str,
+    action: Option<&str>,
+    server_runtime: Option<ServerRuntime>,
 ) -> Result<(), OnceError> {
     let name = settings.name.clone();
     let host = settings.host.clone();
     let container_name = format!("{}-app-{name}-{}", namespace.name, random_id());
-    let mut log_config = HashMap::new();
-    log_config.insert("max-size".to_owned(), "10m".to_owned());
-    log_config.insert("max-file".to_owned(), "1".to_owned());
-    let config = ContainerCreateBody {
-        image: Some(settings.image.clone()),
-        env: Some(settings.build_env(namespace.proxy_settings.as_ref())),
-        labels: Some(HashMap::from([(
-            ONCE_LABEL.to_owned(),
-            serde_json::to_string(&settings)?,
-        )])),
-        host_config: Some(HostConfig {
-            memory: (settings.resources.memory_mb > 0)
-                .then_some(i64::from(settings.resources.memory_mb) * 1024 * 1024),
-            nano_cpus: (settings.resources.cpus > 0)
-                .then_some(i64::from(settings.resources.cpus) * 1_000_000_000),
-            restart_policy: Some(RestartPolicy {
-                name: Some(RestartPolicyNameEnum::ALWAYS),
-                maximum_retry_count: None,
-            }),
-            log_config: Some(HostConfigLogConfig {
-                typ: Some("json-file".to_owned()),
-                config: Some(log_config),
-            }),
-            mounts: Some(vec![
-                volume_mount(&volume_name, "/storage"),
-                volume_mount(&volume_name, "/rails/storage"),
-            ]),
-            ..Default::default()
-        }),
-        networking_config: Some(NetworkingConfig {
-            endpoints_config: Some(HashMap::from([(
-                namespace.name.clone(),
-                EndpointSettings::default(),
-            )])),
-        }),
-        ..Default::default()
-    };
+    let config = app_container_config(namespace, &settings, &volume_name, server_runtime.as_ref())?;
 
     let container_id = match namespace
         .engine
@@ -627,12 +823,17 @@ async fn deploy_with_volume(
         settings,
         running: false,
         created: 0,
+        is_server: server_runtime.is_some(),
     };
 
     let deployment = async {
         namespace.engine.start_container(&container_id).await?;
-        proxy::deploy(&*namespace, &app, &container_id).await?;
-        verify_http(&app, namespace.proxy_settings.as_ref()).await
+        if app.is_server {
+            verify_http_with_retry(&app, namespace.proxy_settings.as_ref()).await
+        } else {
+            proxy::deploy(&*namespace, &app, &container_id).await?;
+            verify_http(&app, namespace.proxy_settings.as_ref()).await
+        }
     }
     .await;
 
@@ -662,8 +863,81 @@ async fn deploy_with_volume(
     }
 
     namespace.refresh().await?;
-    println!("{action} {host}");
+    if let Some(action) = action {
+        println!("{action} {host}");
+    }
     Ok(())
+}
+
+fn app_container_config(
+    namespace: &Namespace,
+    settings: &super::model::AppSettings,
+    volume_name: &str,
+    server_runtime: Option<&ServerRuntime>,
+) -> Result<ContainerCreateBody, OnceError> {
+    let mut log_config = HashMap::new();
+    log_config.insert("max-size".to_owned(), "10m".to_owned());
+    log_config.insert("max-file".to_owned(), "1".to_owned());
+    let mut labels = HashMap::from([(ONCE_LABEL.to_owned(), serde_json::to_string(&settings)?)]);
+    let mut env = settings.build_env(namespace.proxy_settings.as_ref());
+    let mut mounts = vec![
+        volume_mount(volume_name, "/storage"),
+        volume_mount(volume_name, "/rails/storage"),
+    ];
+    if let Some(runtime) = server_runtime {
+        labels.insert(SERVER_LABEL.to_owned(), "true".to_owned());
+        env.push(format!("INO_API_KEY={}", runtime.api_key));
+        mounts.push(Mount {
+            typ: Some(MountType::BIND),
+            source: Some("/var/run/docker.sock".to_owned()),
+            target: Some("/var/run/docker.sock".to_owned()),
+            ..Default::default()
+        });
+    }
+    let cmd = server_runtime.map(|_| {
+        vec![
+            "ino".to_owned(),
+            "once".to_owned(),
+            "--namespace".to_owned(),
+            namespace.name.clone(),
+            "server".to_owned(),
+            "serve".to_owned(),
+        ]
+    });
+
+    Ok(ContainerCreateBody {
+        image: Some(settings.image.clone()),
+        cmd,
+        env: Some(env),
+        labels: Some(labels),
+        host_config: Some(HostConfig {
+            memory: (settings.resources.memory_mb > 0)
+                .then_some(i64::from(settings.resources.memory_mb) * 1024 * 1024),
+            nano_cpus: (settings.resources.cpus > 0)
+                .then_some(i64::from(settings.resources.cpus) * 1_000_000_000),
+            restart_policy: Some(RestartPolicy {
+                name: Some(RestartPolicyNameEnum::ALWAYS),
+                maximum_retry_count: None,
+            }),
+            log_config: Some(HostConfigLogConfig {
+                typ: Some("json-file".to_owned()),
+                config: Some(log_config),
+            }),
+            mounts: Some(mounts),
+            ..Default::default()
+        }),
+        networking_config: Some(NetworkingConfig {
+            endpoints_config: Some(HashMap::from([(
+                namespace.name.clone(),
+                EndpointSettings::default(),
+            )])),
+        }),
+        ..Default::default()
+    })
+}
+
+struct ServerRuntime {
+    api_key: String,
 }
 
 fn image_name(image: &str) -> String {
@@ -738,9 +1012,44 @@ async fn verify_http(
     Ok(())
 }
 
+async fn verify_http_with_retry(
+    app: &Application,
+    proxy_settings: Option<&super::model::ProxySettings>,
+) -> Result<(), OnceError> {
+    let url = app.url(proxy_settings);
+    if url.is_empty() {
+        return Ok(());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|error| OnceError::Docker(error.to_string()))?;
+    let deadline = Instant::now() + Duration::from_secs(120);
+
+    loop {
+        let last_failure = match client.get(format!("{url}/up")).send().await {
+            Ok(response) if response.status().is_success() => return Ok(()),
+            Ok(response) => format!("unexpected HTTP status {}", response.status()),
+            Err(error) => error.to_string(),
+        };
+        if Instant::now() >= deadline {
+            return Err(OnceError::Docker(format!(
+                "server readiness verification failed for {url}: {last_failure}"
+            )));
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::image_name;
+    use std::collections::HashMap;
+
+    use super::{app_summary, image_name};
+    use crate::commands::once::{
+        model::{AppSettings, Keys, RegistrySettings, SmtpSettings},
+        namespace::Application,
+    };
 
     #[test]
     fn derives_once_app_base_name_from_image_reference() {
@@ -750,5 +1059,48 @@ mod tests {
             image_name("registry.example.test/team/my_app@sha256:abc"),
             "my-app"
         );
+    }
+
+    #[test]
+    fn app_summaries_do_not_expose_application_secrets() {
+        let app = Application {
+            container_id: "container-id".into(),
+            settings: AppSettings {
+                name: "writer".into(),
+                image: "example.test/writer:v1".into(),
+                host: "writer.example.test".into(),
+                env_vars: HashMap::from([("PRIVATE_TOKEN".into(), "env-secret".into())]),
+                smtp: SmtpSettings {
+                    password: "smtp-secret".into(),
+                    ..Default::default()
+                },
+                keys: Keys {
+                    secret_key_base: "once-key-secret".into(),
+                    ..Default::default()
+                },
+                registry: RegistrySettings {
+                    username: "registry-user".into(),
+                    password: "registry-secret".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            running: true,
+            created: 1,
+            is_server: false,
+        };
+
+        let summary = app_summary(&app, None);
+        let encoded = serde_json::to_string(&summary).unwrap();
+        assert_eq!(summary.host, "writer.example.test");
+        assert_eq!(summary.url.as_deref(), Some("https://writer.example.test"));
+        for secret in [
+            "env-secret",
+            "smtp-secret",
+            "once-key-secret",
+            "registry-secret",
+        ] {
+            assert!(!encoded.contains(secret));
+        }
     }
 }

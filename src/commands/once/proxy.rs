@@ -136,12 +136,23 @@ pub async fn deploy(
     app: &Application,
     target: &str,
 ) -> Result<(), OnceError> {
+    let short_id = target.chars().take(12).collect::<String>();
+    let port = if app.is_server {
+        app.settings
+            .env_vars
+            .get("PORT")
+            .and_then(|value| value.parse::<u16>().ok())
+            .filter(|port| *port != 80)
+    } else {
+        None
+    };
+    let proxy_target = port.map_or(short_id.clone(), |port| format!("{short_id}:{port}"));
     let mut command = vec![
         "kamal-proxy".to_owned(),
         "deploy".to_owned(),
         app.settings.name.clone(),
         "--target".to_owned(),
-        target.chars().take(12).collect(),
+        proxy_target,
         "--deploy-timeout".to_owned(),
         "120s".to_owned(),
     ];

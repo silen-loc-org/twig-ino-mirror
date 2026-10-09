@@ -6,6 +6,8 @@ pub enum OnceError {
     InvalidNamespace(String),
     InvalidMetadata(String),
     ApplicationNotFound(String),
+    HostConflict(String),
+    ServerProtected,
     ApplicationNotRunning(String),
     CommandExit(i32),
     Io(String),
@@ -24,6 +26,11 @@ impl fmt::Display for OnceError {
             Self::ApplicationNotFound(host) => {
                 write!(formatter, "no application found at host {host:?}")
             }
+            Self::HostConflict(host) => write!(formatter, "hostname already in use: {host}"),
+            Self::ServerProtected => write!(
+                formatter,
+                "the server app cannot be controlled through its own API"
+            ),
             Self::ApplicationNotRunning(host) => {
                 write!(formatter, "application at host {host:?} is not running")
             }

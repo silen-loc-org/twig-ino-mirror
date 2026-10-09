@@ -29,6 +29,13 @@ declare the image name with a `LABEL remote="owner/image"`; Docker Buildx and
 authentication to that image's registry are then required. A git remote/current
 branch ready for `git push` is always required.
 
+The release command synchronizes the workspace version in `Cargo.lock` so the
+locked Docker build succeeds, but intentionally excludes `Cargo.lock` from the
+release commit. The updated lockfile remains modified locally; commit it
+separately if you want to persist it. The Docker build also resolves a stale
+lockfile inside its disposable builder before compiling with `--locked`, so a
+fresh checkout can build even before that local lockfile is committed.
+
 #### Output all versions
 Run `ino new` to print the package semver, commit-count autoincrement, latest
 commit date, and full commit hash.
@@ -113,3 +120,32 @@ required for deployment and routing. The compatibility target is pinned to
 Once v0.3.4; this port does not currently implement upstream's interactive UI.
 See [`docs/once-cli.md`](docs/once-cli.md) for the complete command, flag,
 compatibility, backup/restore, and background-service reference.
+
+#### VPS server
+
+The initial VPS server tracer is built with Actix Web and runs as a
+Once-managed app. Build and publish the root `Dockerfile` image, then configure
+the server on a host with access to the Once Docker namespace:
+
+```sh
+INO_VERSION="$(ino once version | awk '{print $2}')"
+docker buildx build --push \
+  -t "silenloc/ino:${INO_VERSION}" -t silenloc/ino:latest .
+
+export INO_API_KEY="$(openssl rand -hex 32)"
+ino once server setup --host ino.example.com
+```
+
+Setup defaults to the version of the running `ino` binary. It mounts the Docker
+socket only into the server app and reconciles HTTPS routing through the
+existing Once proxy. `/up`, authenticated refreshed app summaries,
+`POST /api/v1/apps` deployment, and `PATCH /api/v1/apps/{host}` updates are
+available; start, stop, restart, safe removal, non-interactive exec, and bounded
+logs are also available. Release-triggered updates run after the normal image
+push when both opt-in labels are present. See
+[`docs/once-server.md`](docs/once-server.md).
+
+For an app image to deploy after release, add both `ino.deploy.server` and
+`ino.deploy.host` Dockerfile labels and provide `INO_API_KEY` only in the local
+release environment. The server URL and app host are non-secret labels; the
+bearer key must never be baked into the image. See the server guide for details.

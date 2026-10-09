@@ -47,11 +47,29 @@ fn once_help_lists_the_non_ui_command_tree() {
         "teardown",
         "update",
         "self-update",
+        "server",
         "version",
     ] {
         assert!(stdout.contains(command), "missing {command} in Once help");
     }
     assert!(!stdout.contains("--install"));
+}
+
+#[test]
+fn once_server_help_lists_setup_and_serve_without_connecting_to_docker() {
+    let output = ino(&["once", "server", "--help"]);
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("setup"));
+    assert!(stdout.contains("serve"));
+
+    let output = ino(&["once", "server", "setup", "--help"]);
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("--host"));
+    assert!(stdout.contains("--version"));
+    assert!(stdout.contains("--port"));
 }
 
 #[test]

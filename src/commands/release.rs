@@ -1,6 +1,19 @@
-use std::{error::Error, fs, process::Command};
+use std::{collections::HashMap, error::Error, fs, net::IpAddr, process::Command, time::Duration};
 
 use super::new::{self, Bump};
+use serde::Deserialize;
+
+#[derive(Debug, Clone)]
+pub struct ImageMetadata {
+    pub remote: String,
+    pub deployment: Option<DeploymentTarget>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DeploymentTarget {
+    pub server: reqwest::Url,
+    pub host: String,
+}
 
 pub fn run(requested_bump: Bump) -> Result<(), Box<dyn Error>> {
     let bump = match requested_bump {
@@ -11,15 +24,31 @@ pub fn run(requested_bump: Bump) -> Result<(), Box<dyn Error>> {
     let mut version = old_version;
     version.bump(bump);
     let version = version.to_string();
-    let docker_image = if std::path::Path::new("Dockerfile").is_file() {
-        Some(docker_image_name()?)
+    let metadata = if std::path::Path::new("Dockerfile").is_file() {
+        Some(parse_image_metadata(&fs::read_to_string("Dockerfile")?)?)
+    } else {
+        None
+    };
+    let docker_image = metadata.as_ref().map(|metadata| metadata.remote.clone());
+    let api_key = if metadata
+        .as_ref()
+        .is_some_and(|metadata| metadata.deployment.is_some())
+    {
+        Some(
+            std::env::var("INO_API_KEY")
+                .ok()
+                .filter(|key| !key.is_empty())
+                .ok_or("INO_API_KEY must be set for an opted-in deployment")?,
+        )
     } else {
         None
     };
 
-    // Match the Fig release task: bump first, build and push the image, then
-    // commit all release changes and push the current branch.
+    // Bump both package version records before building. Cargo.lock is kept in
+    // the working tree for the locked image build but intentionally excluded
+    // from the release commit.
     update_manifest_version(&version)?;
+    update_lockfile_package_version(&version)?;
     if let Some(image) = &docker_image {
         run_command(
             "docker",
@@ -36,12 +65,37 @@ pub fn run(requested_bump: Bump) -> Result<(), Box<dyn Error>> {
             ],
         )?;
     }
-    run_command("git", &["add", "."])?;
+    run_command("git", &["add", "-A", "--", ".", ":(exclude)Cargo.lock"])?;
     run_command(
         "git",
-        &["commit", "-m", &format!("chore: release {version}")],
+        &[
+            "commit",
+            "-m",
+            &format!("chore: release {version}"),
+            "--",
+            ".",
+            ":(exclude)Cargo.lock",
+        ],
     )?;
     run_command("git", &["push"])?;
+
+    if let (Some(metadata), Some(api_key)) = (&metadata, api_key.as_deref())
+        && let Some(target) = &metadata.deployment
+    {
+        let image = format!("{}:{version}", metadata.remote);
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(150))
+            .build()?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(update_deployment(&client, target, api_key, &image))?;
+        println!(
+            "bumped Cargo.toml to {version}; released {image}; deployed {}",
+            target.host
+        );
+        return Ok(());
+    }
 
     if let Some(image) = docker_image {
         println!("bumped Cargo.toml to {version}; released {image}:{version}");
@@ -51,14 +105,37 @@ pub fn run(requested_bump: Bump) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn docker_image_name() -> Result<String, Box<dyn Error>> {
-    let dockerfile = fs::read_to_string("Dockerfile")?;
-    remote_image_name(&dockerfile)
-        .ok_or_else(|| "Dockerfile must define an image name with LABEL remote=<image>".into())
+pub fn parse_image_metadata(dockerfile: &str) -> Result<ImageMetadata, Box<dyn Error>> {
+    let labels = dockerfile_labels(dockerfile);
+    let remote = labels
+        .get("remote")
+        .filter(|image| !image.is_empty())
+        .cloned()
+        .ok_or("Dockerfile must define an image name with LABEL remote=<image>")?;
+    let server = labels
+        .get("ino.deploy.server")
+        .filter(|value| !value.is_empty());
+    let host = labels
+        .get("ino.deploy.host")
+        .filter(|value| !value.is_empty());
+    let deployment =
+        match (server, host) {
+            (None, None) => None,
+            (Some(server), Some(host)) => Some(DeploymentTarget {
+                server: parse_deployment_server(server)?,
+                host: validate_deployment_host(host)?,
+            }),
+            _ => return Err(
+                "Dockerfile deployment opt-in requires both ino.deploy.server and ino.deploy.host"
+                    .into(),
+            ),
+        };
+
+    Ok(ImageMetadata { remote, deployment })
 }
 
-fn remote_image_name(dockerfile: &str) -> Option<String> {
-    let mut remote = None;
+fn dockerfile_labels(dockerfile: &str) -> HashMap<String, String> {
+    let mut labels = HashMap::new();
     let mut instruction = String::new();
 
     for line in dockerfile.lines() {
@@ -81,14 +158,163 @@ fn remote_image_name(dockerfile: &str) -> Option<String> {
         {
             for token in tokens {
                 if let Some(("remote", value)) = token.split_once('=') {
-                    remote = Some(value.trim_matches(['"', '\'']).to_owned());
+                    labels.insert(
+                        "remote".to_owned(),
+                        value.trim_matches(['"', '\'']).to_owned(),
+                    );
+                } else if let Some((key @ ("ino.deploy.server" | "ino.deploy.host"), value)) =
+                    token.split_once('=')
+                {
+                    labels.insert(key.to_owned(), value.trim_matches(['"', '\'']).to_owned());
                 }
             }
         }
         instruction.clear();
     }
 
-    remote.filter(|image: &String| !image.is_empty())
+    labels
+}
+
+fn parse_deployment_server(value: &str) -> Result<reqwest::Url, Box<dyn Error>> {
+    let mut url = reqwest::Url::parse(value)?;
+    let host = url
+        .host_str()
+        .ok_or("deployment server URL requires a hostname")?;
+    let local_http = host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<IpAddr>()
+            .is_ok_and(|address| address.is_loopback());
+    if url.scheme() != "https" && !(url.scheme() == "http" && local_http) {
+        return Err(
+            "deployment server URL must use HTTPS (HTTP is allowed only for loopback)".into(),
+        );
+    }
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !matches!(url.path(), "" | "/")
+    {
+        return Err(
+            "deployment server URL must be an origin without credentials, path, query, or fragment"
+                .into(),
+        );
+    }
+    url.set_path("");
+    Ok(url)
+}
+
+fn validate_deployment_host(value: &str) -> Result<String, Box<dyn Error>> {
+    let valid = value.len() <= 253
+        && !value.is_empty()
+        && value.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                && label
+                    .as_bytes()
+                    .last()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        });
+    if !valid {
+        return Err("deployment target host is invalid".into());
+    }
+    Ok(value.to_owned())
+}
+
+#[derive(Deserialize)]
+struct DeploymentStatus {
+    host: String,
+    image: String,
+    running: bool,
+}
+
+pub async fn update_deployment(
+    client: &reqwest::Client,
+    target: &DeploymentTarget,
+    api_key: &str,
+    image: &str,
+) -> Result<(), Box<dyn Error>> {
+    let response = client
+        .patch(application_endpoint(&target.server, &target.host)?)
+        .bearer_auth(api_key)
+        .timeout(Duration::from_secs(130))
+        .json(&serde_json::json!({"image": image}))
+        .send()
+        .await;
+
+    match response {
+        Ok(response) if response.status().is_success() => Ok(()),
+        Ok(response) if response.status().is_client_error() => Err(format!(
+            "deployment server rejected the update (HTTP {})",
+            response.status()
+        )
+        .into()),
+        Ok(_) | Err(_) => confirm_deployment(client, target, api_key, image).await,
+    }
+}
+
+async fn confirm_deployment(
+    client: &reqwest::Client,
+    target: &DeploymentTarget,
+    api_key: &str,
+    image: &str,
+) -> Result<(), Box<dyn Error>> {
+    let endpoint = application_collection_endpoint(&target.server)?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    loop {
+        if let Ok(response) = client
+            .get(endpoint.clone())
+            .bearer_auth(api_key)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+        {
+            if response.status() == reqwest::StatusCode::UNAUTHORIZED
+                || response.status() == reqwest::StatusCode::FORBIDDEN
+            {
+                return Err(
+                    "deployment server rejected credentials while confirming the update".into(),
+                );
+            }
+            if response.status().is_success()
+                && let Ok(apps) = response.json::<Vec<DeploymentStatus>>().await
+                && apps
+                    .iter()
+                    .any(|app| app.host == target.host && app.image == image && app.running)
+            {
+                return Ok(());
+            }
+        }
+
+        if tokio::time::Instant::now() >= deadline {
+            return Err("deployment server did not confirm the requested image is running".into());
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+fn application_collection_endpoint(base: &reqwest::Url) -> Result<reqwest::Url, Box<dyn Error>> {
+    let mut url = base.clone();
+    url.path_segments_mut()
+        .map_err(|()| "deployment server URL cannot be used as a base URL")?
+        .clear()
+        .extend(["api", "v1", "apps"]);
+    Ok(url)
+}
+
+fn application_endpoint(base: &reqwest::Url, host: &str) -> Result<reqwest::Url, Box<dyn Error>> {
+    let mut url = application_collection_endpoint(base)?;
+    url.path_segments_mut()
+        .map_err(|()| "deployment server URL cannot be used as a base URL")?
+        .push(host);
+    Ok(url)
 }
 
 fn auto_bump() -> Result<Bump, Box<dyn Error>> {
@@ -158,6 +384,63 @@ fn update_manifest_version(version: &str) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn update_lockfile_package_version(version: &str) -> Result<(), Box<dyn Error>> {
+    let path = std::path::Path::new("Cargo.lock");
+    let contents = fs::read_to_string(path)?;
+    let updated = lockfile_with_package_version(&contents, version)?;
+    let temporary_path = path.with_extension("lock.tmp");
+    fs::write(&temporary_path, updated)?;
+    fs::rename(temporary_path, path)?;
+    Ok(())
+}
+
+fn lockfile_with_package_version(contents: &str, version: &str) -> Result<String, Box<dyn Error>> {
+    let mut lines = contents.lines().map(str::to_owned).collect::<Vec<_>>();
+    let mut package_name = None;
+    let mut has_source = false;
+    let mut version_line = None;
+    let mut updated = false;
+
+    for index in 0..=lines.len() {
+        let next_package = index == lines.len() || lines[index].trim() == "[[package]]";
+        if next_package {
+            if package_name.as_deref() == Some("ino") && !has_source {
+                let Some(version_line) = version_line else {
+                    return Err("Cargo.lock package `ino` has no version".into());
+                };
+                lines[version_line] = format!("version = \"{version}\"");
+                updated = true;
+                break;
+            }
+            package_name = None;
+            has_source = false;
+            version_line = None;
+            continue;
+        }
+
+        let line = lines[index].trim();
+        if package_name.is_none()
+            && let Some(value) = line.strip_prefix("name = ")
+        {
+            package_name = Some(value.trim_matches('"').to_owned());
+        } else if line.starts_with("source = ") {
+            has_source = true;
+        } else if line.starts_with("version = ") {
+            version_line = Some(index);
+        }
+    }
+
+    if !updated {
+        return Err("Cargo.lock has no workspace package named `ino`".into());
+    }
+
+    let mut result = lines.join("\n");
+    if contents.ends_with('\n') {
+        result.push('\n');
+    }
+    Ok(result)
+}
+
 fn run_command(program: &str, args: &[&str]) -> Result<(), Box<dyn Error>> {
     let status = Command::new(program).args(args).status()?;
     if !status.success() {
@@ -168,7 +451,24 @@ fn run_command(program: &str, args: &[&str]) -> Result<(), Box<dyn Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bump, infer_bump, remote_image_name};
+    use std::{
+        net::TcpListener,
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    use actix_web::{
+        App, HttpRequest, HttpResponse, HttpServer, http::StatusCode, http::header::AUTHORIZATION,
+        web,
+    };
+    use serde_json::{Value, json};
+
+    use super::{
+        Bump, DeploymentTarget, infer_bump, lockfile_with_package_version, parse_image_metadata,
+        update_deployment,
+    };
 
     #[test]
     fn automatic_bump_uses_conventional_commit_type() {
@@ -190,14 +490,240 @@ mod tests {
     #[test]
     fn docker_image_name_comes_from_remote_label() {
         assert_eq!(
-            remote_image_name("FROM scratch\nLABEL remote=\"silenloc/fig\"\n").as_deref(),
-            Some("silenloc/fig")
+            parse_image_metadata("FROM scratch\nLABEL remote=\"silenloc/fig\"\n")
+                .unwrap()
+                .remote,
+            "silenloc/fig"
         );
         assert_eq!(
-            remote_image_name("FROM scratch\nLABEL maintainer=team remote='silenloc/app'\n")
-                .as_deref(),
-            Some("silenloc/app")
+            parse_image_metadata("FROM scratch\nLABEL maintainer=team remote='silenloc/app'\n")
+                .unwrap()
+                .remote,
+            "silenloc/app"
         );
-        assert_eq!(remote_image_name("FROM scratch\n"), None);
+        assert!(parse_image_metadata("FROM scratch\n").is_err());
+    }
+
+    #[test]
+    fn release_lockfile_sync_updates_only_the_workspace_package_version() {
+        let lockfile = concat!(
+            "version = 4\n\n",
+            "[[package]]\nname = \"ino\"\nversion = \"0.5.1\"\ndependencies = []\n\n",
+            "[[package]]\nname = \"ino\"\nversion = \"1.2.3\"\nsource = \"registry+https://example.test\"\n"
+        );
+        let updated = lockfile_with_package_version(lockfile, "0.5.2").unwrap();
+        assert!(updated.contains("name = \"ino\"\nversion = \"0.5.2\""));
+        assert!(updated.contains("name = \"ino\"\nversion = \"1.2.3\"\nsource"));
+    }
+
+    #[test]
+    fn release_commit_leaves_cargo_lock_modified_and_uncommitted() {
+        use std::{fs, process::Command};
+
+        let repository = tempfile::tempdir().unwrap();
+        let git = |arguments: &[&str]| {
+            Command::new("git")
+                .args(arguments)
+                .current_dir(repository.path())
+                .output()
+                .unwrap()
+        };
+        assert!(git(&["init", "--quiet"]).status.success());
+        assert!(git(&["config", "user.name", "Ino Test"]).status.success());
+        assert!(
+            git(&["config", "user.email", "ino-test@example.invalid"])
+                .status
+                .success()
+        );
+        fs::write(repository.path().join("README.md"), "before\n").unwrap();
+        fs::write(repository.path().join("Cargo.lock"), "lock-before\n").unwrap();
+        assert!(git(&["add", "-A"]).status.success());
+        assert!(
+            git(&["commit", "--quiet", "-m", "initial"])
+                .status
+                .success()
+        );
+
+        fs::write(repository.path().join("README.md"), "after\n").unwrap();
+        fs::write(repository.path().join("Cargo.lock"), "lock-after\n").unwrap();
+        assert!(
+            git(&["add", "-A", "--", ".", ":(exclude)Cargo.lock"])
+                .status
+                .success()
+        );
+        assert!(
+            git(&[
+                "commit",
+                "--quiet",
+                "-m",
+                "release",
+                "--",
+                ".",
+                ":(exclude)Cargo.lock",
+            ])
+            .status
+            .success()
+        );
+
+        let committed_lock = git(&["show", "HEAD:Cargo.lock"]);
+        assert!(committed_lock.status.success());
+        assert_eq!(
+            String::from_utf8(committed_lock.stdout).unwrap(),
+            "lock-before\n"
+        );
+        let worktree_status = git(&["status", "--short", "--", "Cargo.lock"]);
+        assert!(worktree_status.status.success());
+        assert_eq!(
+            String::from_utf8(worktree_status.stdout).unwrap(),
+            " M Cargo.lock\n"
+        );
+    }
+
+    #[test]
+    fn deployment_labels_are_explicit_paired_and_https_by_default() {
+        let metadata = parse_image_metadata(
+            "FROM scratch\nLABEL remote=owner/app \\\n+              ino.deploy.server=\"https://ino.example.test\" \\\n+              ino.deploy.host=\"writer.example.test\"\n",
+        )
+        .unwrap();
+        assert_eq!(metadata.remote, "owner/app");
+        let target = metadata.deployment.unwrap();
+        assert_eq!(target.server.as_str(), "https://ino.example.test/");
+        assert_eq!(target.host, "writer.example.test");
+
+        assert!(
+            parse_image_metadata(
+                "LABEL remote=owner/app ino.deploy.server=https://ino.example.test\n"
+            )
+            .is_err()
+        );
+        assert!(parse_image_metadata(
+            "LABEL remote=owner/app ino.deploy.server=http://ino.example.test ino.deploy.host=writer.example.test\n"
+        )
+        .is_err());
+        assert!(parse_image_metadata(
+            "LABEL remote=owner/app ino.deploy.server=http://127.0.0.1:8080 ino.deploy.host=writer.localhost\n"
+        )
+        .is_ok());
+
+        let root = parse_image_metadata(include_str!("../../Dockerfile")).unwrap();
+        assert_eq!(root.remote, "silenloc/ino");
+        assert!(root.deployment.is_none());
+    }
+
+    #[derive(Clone)]
+    struct FakeApiState {
+        api_key: String,
+        host: String,
+        image: String,
+        patch_status: StatusCode,
+        patch_bodies: Arc<Mutex<Vec<Value>>>,
+        list_reads: Arc<AtomicUsize>,
+    }
+
+    fn fake_api(state: FakeApiState) -> (reqwest::Url, actix_web::dev::ServerHandle) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = HttpServer::new(move || {
+            App::new()
+                .app_data(web::Data::new(state.clone()))
+                .route("/api/v1/apps/{host}", web::patch().to(fake_patch))
+                .route("/api/v1/apps", web::get().to(fake_list))
+        })
+        .listen(listener)
+        .unwrap()
+        .run();
+        let handle = server.handle();
+        actix_web::rt::spawn(server);
+        (
+            reqwest::Url::parse(&format!("http://{address}")).unwrap(),
+            handle,
+        )
+    }
+
+    async fn fake_patch(
+        request: HttpRequest,
+        host: web::Path<String>,
+        body: web::Json<Value>,
+        state: web::Data<FakeApiState>,
+    ) -> HttpResponse {
+        if request
+            .headers()
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            != Some(format!("Bearer {}", state.api_key).as_str())
+            || host.as_str() != state.host
+        {
+            return HttpResponse::Unauthorized().finish();
+        }
+        state.patch_bodies.lock().unwrap().push(body.into_inner());
+        HttpResponse::build(state.patch_status).finish()
+    }
+
+    async fn fake_list(request: HttpRequest, state: web::Data<FakeApiState>) -> HttpResponse {
+        if request
+            .headers()
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            != Some(format!("Bearer {}", state.api_key).as_str())
+        {
+            return HttpResponse::Unauthorized().finish();
+        }
+        state.list_reads.fetch_add(1, Ordering::SeqCst);
+        HttpResponse::Ok().json(json!([{
+            "host": state.host,
+            "image": state.image,
+            "running": true
+        }]))
+    }
+
+    fn fake_state(patch_status: StatusCode) -> FakeApiState {
+        FakeApiState {
+            api_key: "local-test-token".into(),
+            host: "writer.example.test".into(),
+            image: "owner/app:v2".into(),
+            patch_status,
+            patch_bodies: Arc::new(Mutex::new(Vec::new())),
+            list_reads: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    #[actix_web::test]
+    async fn deployment_client_patches_versioned_image_with_bearer_auth() {
+        let state = fake_state(StatusCode::OK);
+        let (server, handle) = fake_api(state.clone());
+        let target = DeploymentTarget {
+            server,
+            host: state.host.clone(),
+        };
+        let client = reqwest::Client::new();
+
+        update_deployment(&client, &target, &state.api_key, "owner/app:v3")
+            .await
+            .unwrap();
+
+        assert_eq!(state.list_reads.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            state.patch_bodies.lock().unwrap().as_slice(),
+            [json!({"image": "owner/app:v3"})]
+        );
+        handle.stop(true).await;
+    }
+
+    #[actix_web::test]
+    async fn deployment_client_confirms_self_update_after_gateway_failure() {
+        let state = fake_state(StatusCode::BAD_GATEWAY);
+        let (server, handle) = fake_api(state.clone());
+        let target = DeploymentTarget {
+            server,
+            host: state.host.clone(),
+        };
+        let client = reqwest::Client::new();
+
+        update_deployment(&client, &target, &state.api_key, &state.image)
+            .await
+            .unwrap();
+
+        assert_eq!(state.list_reads.load(Ordering::SeqCst), 1);
+        handle.stop(true).await;
     }
 }

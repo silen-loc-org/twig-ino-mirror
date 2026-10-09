@@ -3,6 +3,18 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 pub const ONCE_LABEL: &str = "once";
+pub const SERVER_LABEL: &str = "ino.server";
+pub const SERVER_APP_NAME: &str = "ino-server";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSummary {
+    pub name: String,
+    pub host: String,
+    pub image: String,
+    pub running: bool,
+    pub url: Option<String>,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -8,6 +8,7 @@ mod model;
 mod namespace;
 mod operations;
 mod proxy;
+mod server;
 mod settings;
 mod updater;
 
@@ -15,7 +16,7 @@ use std::{error::Error, sync::Arc};
 
 use cli::{
     BackupArgs, DeployArgs, ExecArgs, HostArgs, KeysCommand, OnceCli, OnceCommand, RemoveArgs,
-    RestoreArgs, TeardownArgs,
+    RestoreArgs, ServerCommand, TeardownArgs,
 };
 use docker::DockerEngine;
 use error::OnceError;
@@ -23,6 +24,11 @@ use error::OnceError;
 pub fn run(cli: OnceCli) -> Result<(), Box<dyn Error>> {
     let OnceCli { namespace, command } = cli;
     match command {
+        Some(OnceCommand::Server {
+            command: ServerCommand::Serve,
+        }) => {
+            actix_web::rt::System::new().block_on(server::serve(namespace))?;
+        }
         Some(OnceCommand::Version) => {
             println!(
                 "ino {} (Once compatibility v0.3.4)",
@@ -77,9 +83,16 @@ pub fn run(cli: OnceCli) -> Result<(), Box<dyn Error>> {
                     } => {
                         operations::set_keys(&mut namespace, &args).await?;
                     }
-                    OnceCommand::Background { .. } => unreachable!("handled before Docker setup"),
-                    OnceCommand::SelfUpdate => unreachable!("handled before Docker setup"),
+                    OnceCommand::Background { .. } | OnceCommand::SelfUpdate => {
+                        unreachable!("handled before Docker setup")
+                    }
                     OnceCommand::Version => unreachable!("handled above"),
+                    OnceCommand::Server {
+                        command: ServerCommand::Setup(args),
+                    } => server::setup(&mut namespace, args).await?,
+                    OnceCommand::Server {
+                        command: ServerCommand::Serve,
+                    } => unreachable!("handled before Tokio runtime creation"),
                 }
                 Ok::<(), OnceError>(())
             })?;
@@ -112,6 +125,7 @@ fn print_help() {
     println!("  self-update Update Ino using Cargo or INO_SELF_UPDATE_SCRIPT");
     println!("  background Manage scheduled backups and updates");
     println!("  version  Print Ino and Once compatibility versions");
+    println!("  server   Run or set up the Ino VPS management server");
 }
 
 pub fn exit_code(error: &(dyn Error + 'static)) -> Option<i32> {

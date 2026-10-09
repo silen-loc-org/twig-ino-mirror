@@ -3,7 +3,7 @@ use std::{collections::HashMap, sync::Arc};
 use super::{
     docker::{ContainerRecord, DockerEngine},
     error::OnceError,
-    model::{AppSettings, Keys, ONCE_LABEL, ProxySettings},
+    model::{AppSettings, Keys, ONCE_LABEL, ProxySettings, SERVER_LABEL},
 };
 
 const DEFAULT_NAMESPACE: &str = "once";
@@ -14,6 +14,7 @@ pub struct Application {
     pub settings: AppSettings,
     pub running: bool,
     pub created: i64,
+    pub is_server: bool,
 }
 
 impl Application {
@@ -112,6 +113,10 @@ fn restore_records(
                 settings: settings.clone(),
                 running: container.state == "running",
                 created: container.created,
+                is_server: container
+                    .labels
+                    .get(SERVER_LABEL)
+                    .is_some_and(|value| value == "true"),
             };
 
             match apps_by_name.get(&settings.name) {
@@ -163,6 +168,7 @@ mod tests {
             },
             running: true,
             created: 1,
+            is_server: false,
         };
         let proxy = ProxySettings {
             http_port: 8080,
@@ -182,6 +188,7 @@ mod tests {
             },
             running: true,
             created: 1,
+            is_server: false,
         };
         assert_eq!(app.url(None), "http://app.localhost");
     }
@@ -228,6 +235,39 @@ mod tests {
         assert!(apps[0].running);
         assert_eq!(apps[0].settings.name, "writer");
         assert_eq!(proxy.unwrap().https_port, 443);
+    }
+
+    #[test]
+    fn restores_the_internal_server_marker_without_putting_it_in_app_settings() {
+        let settings = serde_json::json!({
+            "name": "ino-server",
+            "image": "silenloc/ino:0.5.0",
+            "host": "ino.example.test",
+            "env": {"PORT": "80"}
+        });
+        let (apps, _) = restore_records(
+            "once",
+            vec![ContainerRecord {
+                id: "server-container".into(),
+                names: vec!["/once-app-ino-server-123456".into()],
+                state: "running".into(),
+                created: 1,
+                labels: HashMap::from([
+                    ("once".into(), settings.to_string()),
+                    ("ino.server".into(), "true".into()),
+                ]),
+            }],
+        )
+        .unwrap();
+
+        assert_eq!(apps.len(), 1);
+        assert!(apps[0].is_server);
+        assert_eq!(
+            apps[0].settings.env_vars.get("PORT").map(String::as_str),
+            Some("80")
+        );
+        let persisted_settings = serde_json::to_string(&apps[0].settings).unwrap();
+        assert!(!persisted_settings.contains("INO_API_KEY"));
     }
 
     #[test]
