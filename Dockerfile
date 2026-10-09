@@ -22,5 +22,7 @@ COPY --from=builder /build/target/release/ino /usr/local/bin/ino
 
 ENV PORT=80
 EXPOSE 80
-LABEL remote="silenloc/ino"
+LABEL remote="silenloc/ino" \
+      ino.deploy.server="https://ino.silenlocatelli.ch" \
+      ino.deploy.host="ino.silenlocatelli.ch"
 CMD ["ino", "once", "server", "serve"]
