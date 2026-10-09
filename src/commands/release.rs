@@ -385,16 +385,47 @@ fn update_manifest_version(version: &str) -> Result<(), Box<dyn Error>> {
 }
 
 fn update_lockfile_package_version(version: &str) -> Result<(), Box<dyn Error>> {
+    let manifest = fs::read_to_string("Cargo.toml")?;
+    let package_name = manifest_package_name(&manifest)?;
     let path = std::path::Path::new("Cargo.lock");
     let contents = fs::read_to_string(path)?;
-    let updated = lockfile_with_package_version(&contents, version)?;
+    let updated = lockfile_with_package_version(&contents, &package_name, version)?;
     let temporary_path = path.with_extension("lock.tmp");
     fs::write(&temporary_path, updated)?;
     fs::rename(temporary_path, path)?;
     Ok(())
 }
 
-fn lockfile_with_package_version(contents: &str, version: &str) -> Result<String, Box<dyn Error>> {
+fn manifest_package_name(manifest: &str) -> Result<String, Box<dyn Error>> {
+    let mut in_package = false;
+
+    for line in manifest.lines() {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        if line.starts_with('[') {
+            in_package = line == "[package]";
+            continue;
+        }
+
+        if in_package
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim() == "name"
+        {
+            let name = value.trim().trim_matches(['"', '\'']);
+            if !name.is_empty() {
+                return Ok(name.to_owned());
+            }
+            return Err("Cargo.toml [package].name is empty".into());
+        }
+    }
+
+    Err("Cargo.toml has no [package].name".into())
+}
+
+fn lockfile_with_package_version(
+    contents: &str,
+    target_package_name: &str,
+    version: &str,
+) -> Result<String, Box<dyn Error>> {
     let mut lines = contents.lines().map(str::to_owned).collect::<Vec<_>>();
     let mut package_name = None;
     let mut has_source = false;
@@ -404,9 +435,12 @@ fn lockfile_with_package_version(contents: &str, version: &str) -> Result<String
     for index in 0..=lines.len() {
         let next_package = index == lines.len() || lines[index].trim() == "[[package]]";
         if next_package {
-            if package_name.as_deref() == Some("ino") && !has_source {
+            if package_name.as_deref() == Some(target_package_name) && !has_source {
                 let Some(version_line) = version_line else {
-                    return Err("Cargo.lock package `ino` has no version".into());
+                    return Err(format!(
+                        "Cargo.lock package `{target_package_name}` has no version"
+                    )
+                    .into());
                 };
                 lines[version_line] = format!("version = \"{version}\"");
                 updated = true;
@@ -431,7 +465,9 @@ fn lockfile_with_package_version(contents: &str, version: &str) -> Result<String
     }
 
     if !updated {
-        return Err("Cargo.lock has no workspace package named `ino`".into());
+        return Err(
+            format!("Cargo.lock has no workspace package named `{target_package_name}`").into(),
+        );
     }
 
     let mut result = lines.join("\n");
@@ -466,8 +502,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        Bump, DeploymentTarget, infer_bump, lockfile_with_package_version, parse_image_metadata,
-        update_deployment,
+        Bump, DeploymentTarget, infer_bump, lockfile_with_package_version, manifest_package_name,
+        parse_image_metadata, update_deployment,
     };
 
     #[test]
@@ -505,15 +541,26 @@ mod tests {
     }
 
     #[test]
-    fn release_lockfile_sync_updates_only_the_workspace_package_version() {
+    fn release_lockfile_sync_updates_only_the_manifest_package_version() {
         let lockfile = concat!(
             "version = 4\n\n",
-            "[[package]]\nname = \"ino\"\nversion = \"0.5.1\"\ndependencies = []\n\n",
-            "[[package]]\nname = \"ino\"\nversion = \"1.2.3\"\nsource = \"registry+https://example.test\"\n"
+            "[[package]]\nname = \"sample-app\"\nversion = \"0.2.4\"\ndependencies = []\n\n",
+            "[[package]]\nname = \"sample-app\"\nversion = \"1.2.3\"\nsource = \"registry+https://example.test\"\n"
         );
-        let updated = lockfile_with_package_version(lockfile, "0.5.2").unwrap();
-        assert!(updated.contains("name = \"ino\"\nversion = \"0.5.2\""));
-        assert!(updated.contains("name = \"ino\"\nversion = \"1.2.3\"\nsource"));
+        let updated = lockfile_with_package_version(lockfile, "sample-app", "0.2.5").unwrap();
+        assert!(updated.contains("name = \"sample-app\"\nversion = \"0.2.5\""));
+        assert!(updated.contains("name = \"sample-app\"\nversion = \"1.2.3\"\nsource"));
+    }
+
+    #[test]
+    fn release_lockfile_sync_uses_the_root_manifest_package_name() {
+        assert_eq!(
+            manifest_package_name(
+                "[package]\nname = \"sample-app\"\nversion = \"0.2.4\"\n\n[workspace]\nmembers = []\n"
+            )
+            .unwrap(),
+            "sample-app"
+        );
     }
 
     #[test]
