@@ -1,5 +1,7 @@
 use std::{collections::HashMap, error::Error, fs, net::IpAddr, process::Command, time::Duration};
 
+use crate::error::ContextError;
+
 use super::new::{self, Bump};
 use serde::Deserialize;
 
@@ -25,7 +27,15 @@ pub fn run(requested_bump: Bump) -> Result<(), Box<dyn Error>> {
     version.bump(bump);
     let version = version.to_string();
     let metadata = if std::path::Path::new("Dockerfile").is_file() {
-        Some(parse_image_metadata(&fs::read_to_string("Dockerfile")?)?)
+        let dockerfile = fs::read_to_string("Dockerfile").map_err(|error| {
+            ContextError::new("reading `Dockerfile` for release image metadata", error)
+        })?;
+        Some(parse_image_metadata(&dockerfile).map_err(|error| {
+            ContextError::new(
+                "parsing release image metadata from `Dockerfile`",
+                std::io::Error::other(error.to_string()),
+            )
+        })?)
     } else {
         None
     };
@@ -85,11 +95,20 @@ pub fn run(requested_bump: Bump) -> Result<(), Box<dyn Error>> {
         let image = format!("{}:{version}", metadata.remote);
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(150))
-            .build()?;
+            .build()
+            .map_err(|error| ContextError::new("configuring deployment HTTP client", error))?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
-            .build()?;
-        runtime.block_on(update_deployment(&client, target, api_key, &image))?;
+            .build()
+            .map_err(|error| ContextError::new("starting deployment runtime", error))?;
+        runtime
+            .block_on(update_deployment(&client, target, api_key, &image))
+            .map_err(|error| {
+                ContextError::new(
+                    format!("deploying image `{image}` to `{}`", target.host),
+                    std::io::Error::other(error.to_string()),
+                )
+            })?;
         println!(
             "bumped Cargo.toml to {version}; released {image}; deployed {}",
             target.host
@@ -318,8 +337,28 @@ fn application_endpoint(base: &reqwest::Url, host: &str) -> Result<reqwest::Url,
 }
 
 fn auto_bump() -> Result<Bump, Box<dyn Error>> {
-    let repository = git2::Repository::discover(".")?;
-    let commit = repository.head()?.peel_to_commit()?;
+    let repository = git2::Repository::discover(".").map_err(|error| {
+        ContextError::new(
+            "finding the project Git repository for automatic release",
+            error,
+        )
+        .with_suggestion("run the release command from inside a Git working tree")
+    })?;
+    let commit = repository
+        .head()
+        .map_err(|error| {
+            ContextError::new(
+                "reading the current Git commit for automatic release",
+                error,
+            )
+        })?
+        .peel_to_commit()
+        .map_err(|error| {
+            ContextError::new(
+                "resolving the current Git commit for automatic release",
+                error,
+            )
+        })?;
     Ok(infer_bump(commit.message().unwrap_or_default()))
 }
 
@@ -349,7 +388,12 @@ fn infer_bump(message: &str) -> Bump {
 
 fn update_manifest_version(version: &str) -> Result<(), Box<dyn Error>> {
     let path = std::path::Path::new("Cargo.toml");
-    let manifest = fs::read_to_string(path)?;
+    let manifest = fs::read_to_string(path).map_err(|error| {
+        ContextError::new(
+            format!("reading project manifest `{}` for release", path.display()),
+            error,
+        )
+    })?;
     let mut in_package = false;
     let mut updated = false;
     let mut lines = Vec::new();
@@ -379,20 +423,53 @@ fn update_manifest_version(version: &str) -> Result<(), Box<dyn Error>> {
         contents.push('\n');
     }
     let temporary_path = path.with_extension("toml.tmp");
-    fs::write(&temporary_path, contents)?;
-    fs::rename(temporary_path, path)?;
+    fs::write(&temporary_path, contents).map_err(|error| {
+        ContextError::new(
+            format!(
+                "writing temporary release manifest `{}`",
+                temporary_path.display()
+            ),
+            error,
+        )
+    })?;
+    fs::rename(&temporary_path, path).map_err(|error| {
+        ContextError::new(
+            format!("replacing project manifest `{}`", path.display()),
+            error,
+        )
+    })?;
     Ok(())
 }
 
 fn update_lockfile_package_version(version: &str) -> Result<(), Box<dyn Error>> {
-    let manifest = fs::read_to_string("Cargo.toml")?;
+    let manifest = fs::read_to_string("Cargo.toml").map_err(|error| {
+        ContextError::new(
+            "reading `Cargo.toml` to identify the release package",
+            error,
+        )
+    })?;
     let package_name = manifest_package_name(&manifest)?;
     let path = std::path::Path::new("Cargo.lock");
-    let contents = fs::read_to_string(path)?;
+    let contents = fs::read_to_string(path).map_err(|error| {
+        ContextError::new(
+            format!("reading lockfile `{}` for release", path.display()),
+            error,
+        )
+    })?;
     let updated = lockfile_with_package_version(&contents, &package_name, version)?;
     let temporary_path = path.with_extension("lock.tmp");
-    fs::write(&temporary_path, updated)?;
-    fs::rename(temporary_path, path)?;
+    fs::write(&temporary_path, updated).map_err(|error| {
+        ContextError::new(
+            format!(
+                "writing temporary release lockfile `{}`",
+                temporary_path.display()
+            ),
+            error,
+        )
+    })?;
+    fs::rename(&temporary_path, path).map_err(|error| {
+        ContextError::new(format!("replacing lockfile `{}`", path.display()), error)
+    })?;
     Ok(())
 }
 
@@ -478,9 +555,16 @@ fn lockfile_with_package_version(
 }
 
 fn run_command(program: &str, args: &[&str]) -> Result<(), Box<dyn Error>> {
-    let status = Command::new(program).args(args).status()?;
+    let status = Command::new(program)
+        .args(args)
+        .status()
+        .map_err(|error| ContextError::new(format!("starting `{program}` for release"), error))?;
     if !status.success() {
-        return Err(format!("{program} exited with status {status}").into());
+        return Err(ContextError::new(
+            format!("running `{program}` for release"),
+            std::io::Error::other(format!("command exited with status {status}")),
+        )
+        .into());
     }
     Ok(())
 }
@@ -495,6 +579,7 @@ mod tests {
         },
     };
 
+    use crate::error::format_cli_error;
     use actix_web::{
         App, HttpRequest, HttpResponse, HttpServer, http::StatusCode, http::header::AUTHORIZATION,
         web,
@@ -503,8 +588,19 @@ mod tests {
 
     use super::{
         Bump, DeploymentTarget, infer_bump, lockfile_with_package_version, manifest_package_name,
-        parse_image_metadata, update_deployment,
+        parse_image_metadata, run_command, update_deployment,
     };
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_release_tool_reports_program_and_os_cause() {
+        let error = run_command("ino-tool-that-does-not-exist", &[]).unwrap_err();
+        let report = format_cli_error(error.as_ref());
+
+        assert!(report.contains("starting `ino-tool-that-does-not-exist` for release"));
+        assert!(report.contains("Caused by:"));
+        assert!(report.contains("No such file or directory"));
+    }
 
     #[test]
     fn automatic_bump_uses_conventional_commit_type() {

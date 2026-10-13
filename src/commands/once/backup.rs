@@ -7,6 +7,8 @@ use std::{
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use tar::{Archive, Builder, Header};
 
+use crate::error::ContextError;
+
 use super::{
     error::OnceError,
     model::{AppSettings, Keys, ONCE_LABEL},
@@ -33,23 +35,7 @@ pub async fn create(
         std::env::current_dir()?.join(requested_path)
     };
     let volume_name = format!("{}-app-{}", namespace.name, app.settings.name);
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&filename)
-        .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::AlreadyExists {
-                OnceError::Io(format!(
-                    "backup file already exists: {} (backups never overwrite files)",
-                    filename.display()
-                ))
-            } else {
-                OnceError::Io(format!(
-                    "creating backup file {}: {error}",
-                    filename.display()
-                ))
-            }
-        })?;
+    let file = create_backup_file(&filename)?;
     let mut cleanup = BackupFileGuard::new(filename.clone());
 
     let _ = namespace
@@ -164,7 +150,7 @@ async fn write_archive(
 }
 
 pub fn read_metadata(path: &Path) -> Result<RestoreMetadata, OnceError> {
-    let file = File::open(path)?;
+    let file = open_archive("opening restore archive", path)?;
     let mut archive = Archive::new(GzDecoder::new(file));
     let mut app_settings = None;
     let mut volume_keys = None;
@@ -214,7 +200,7 @@ pub fn read_metadata(path: &Path) -> Result<RestoreMetadata, OnceError> {
 }
 
 pub fn data_archive(path: &Path) -> Result<File, OnceError> {
-    let file = File::open(path)?;
+    let file = open_archive("reading restore archive", path)?;
     let mut source = Archive::new(GzDecoder::new(file));
     let mut temporary = tempfile::tempfile()?;
     {
@@ -237,6 +223,56 @@ pub fn data_archive(path: &Path) -> Result<File, OnceError> {
     }
     temporary.seek(SeekFrom::Start(0))?;
     Ok(temporary)
+}
+
+fn create_backup_file(path: &Path) -> Result<File, OnceError> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| {
+            let suggestion = match error.kind() {
+                std::io::ErrorKind::AlreadyExists => {
+                    Some("choose a new destination; backups never overwrite existing files")
+                }
+                std::io::ErrorKind::NotFound => {
+                    Some("create the parent directory or choose an existing directory")
+                }
+                std::io::ErrorKind::PermissionDenied => {
+                    Some("check that you have permission to write to the destination")
+                }
+                _ => None,
+            };
+            let context = ContextError::new(
+                format!("creating backup archive at `{}`", path.display()),
+                error,
+            );
+            let context = match suggestion {
+                Some(suggestion) => context.with_suggestion(suggestion),
+                None => context,
+            };
+            OnceError::Context(context)
+        })
+}
+
+fn open_archive(action: &str, path: &Path) -> Result<File, OnceError> {
+    File::open(path).map_err(|error| {
+        let suggestion = match error.kind() {
+            std::io::ErrorKind::NotFound => {
+                Some("check that the archive exists and that the path is correct")
+            }
+            std::io::ErrorKind::PermissionDenied => {
+                Some("check that you have permission to read the archive")
+            }
+            _ => None,
+        };
+        let context = ContextError::new(format!("{action} `{}`", path.display()), error);
+        let context = match suggestion {
+            Some(suggestion) => context.with_suggestion(suggestion),
+            None => context,
+        };
+        OnceError::Context(context)
+    })
 }
 
 pub fn trim_old_backups(app_name: &str, directory: &Path) -> Result<(), OnceError> {
@@ -356,15 +392,54 @@ fn append_storage_entries(
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::{
+        fs,
+        io::{Read, Seek, SeekFrom, Write},
+    };
 
     use flate2::{Compression, read::GzDecoder, write::GzEncoder};
     use tar::{Archive, Builder, Header};
 
+    use crate::error::format_cli_error;
+
     use super::{
         APP_SETTINGS_ENTRY, VOLUME_SETTINGS_ENTRY, append_json, append_storage_entries,
-        read_metadata,
+        create_backup_file, read_metadata,
     };
+
+    #[test]
+    fn missing_restore_archive_reports_path_and_recovery_hint() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("missing.tar.gz");
+        let Err(error) = read_metadata(&path) else {
+            panic!("missing archive should not be readable");
+        };
+
+        let report = format_cli_error(&error);
+        assert!(report.contains("opening restore archive"));
+        assert!(report.contains(path.to_string_lossy().as_ref()));
+        assert!(report.contains("Caused by: No such file or directory"));
+        assert!(report.contains("Try: check that the archive exists and that the path is correct"));
+    }
+
+    #[test]
+    fn existing_backup_destination_reports_path_and_never_overwrites() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("existing.tar.gz");
+        fs::write(&path, "keep this file").unwrap();
+
+        let error = create_backup_file(&path).unwrap_err();
+        let report = format_cli_error(&error);
+
+        assert!(report.contains("creating backup archive"));
+        assert!(report.contains(path.to_string_lossy().as_ref()));
+        assert!(report.contains("Caused by:"));
+        assert!(
+            report
+                .contains("Try: choose a new destination; backups never overwrite existing files")
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), "keep this file");
+    }
 
     #[test]
     fn creates_gzip_tar_with_once_metadata_names_and_storage_prefix() {

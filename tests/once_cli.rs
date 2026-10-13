@@ -85,6 +85,16 @@ fn top_level_help_keeps_existing_commands_and_lists_once() {
     }
 }
 
+#[test]
+fn clap_argument_errors_keep_their_usage_output() {
+    let output = ino(&["once", "start"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("Usage:"));
+    assert!(!stderr.contains("Caused by:"));
+}
+
 #[cfg(unix)]
 #[test]
 fn self_update_uses_configured_script_without_docker_and_propagates_exit_status() {
@@ -119,4 +129,44 @@ fn self_update_uses_configured_script_without_docker_and_propagates_exit_status(
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(17));
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("ino: updating Ino")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn missing_self_update_script_reports_script_path_and_cause() {
+    let directory = tempfile::tempdir().unwrap();
+    let script = directory.path().join("missing-update.sh");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ino"))
+        .args(["once", "self-update"])
+        .env("INO_SELF_UPDATE_SCRIPT", &script)
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("starting self-update script"));
+    assert_eq!(stderr.matches("starting self-update script").count(), 1);
+    assert!(stderr.contains(script.to_string_lossy().as_ref()));
+    assert!(stderr.contains("No such file or directory"));
+    assert!(stderr.contains("Try: check that the script exists and is executable"));
+}
+
+#[cfg(unix)]
+#[test]
+fn exec_missing_program_reports_executable_and_recovery_hint() {
+    let program = "ino-command-that-does-not-exist";
+    let output = ino(&["exec", program]);
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("starting executable"));
+    assert!(stderr.contains(program));
+    assert!(stderr.contains("Caused by: No such file or directory"));
+    assert!(stderr.contains("Try: check that the executable exists and is available on PATH"));
 }

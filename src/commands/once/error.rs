@@ -1,5 +1,7 @@
 use std::{error::Error, fmt};
 
+use crate::error::ContextError;
+
 #[derive(Debug)]
 pub enum OnceError {
     Docker(String),
@@ -12,6 +14,7 @@ pub enum OnceError {
     CommandExit(i32),
     Io(String),
     InvalidBackup(String),
+    Context(ContextError),
 }
 
 impl fmt::Display for OnceError {
@@ -37,13 +40,28 @@ impl fmt::Display for OnceError {
             Self::CommandExit(code) => write!(formatter, "command exited with status {code}"),
             Self::Io(message) => write!(formatter, "I/O: {message}"),
             Self::InvalidBackup(message) => write!(formatter, "invalid backup archive: {message}"),
+            Self::Context(error) => write!(formatter, "{error}"),
         }
     }
 }
 
-impl Error for OnceError {}
+impl Error for OnceError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Context(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 impl OnceError {
+    pub fn context<E>(context: impl Into<String>, source: E) -> Self
+    where
+        E: Error + Send + Sync + 'static,
+    {
+        Self::Context(ContextError::new(context, source))
+    }
+
     pub fn exit_code(&self) -> Option<i32> {
         match self {
             Self::CommandExit(code) => Some(*code),

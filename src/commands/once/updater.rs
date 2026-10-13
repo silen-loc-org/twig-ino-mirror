@@ -17,9 +17,15 @@ pub fn run() -> Result<(), OnceError> {
 }
 
 fn run_script(script: PathBuf) -> Result<std::process::ExitStatus, OnceError> {
-    Command::new(script)
-        .status()
-        .map_err(|error| OnceError::Io(format!("running self-update script: {error}")))
+    Command::new(&script).status().map_err(|error| {
+        OnceError::Context(
+            crate::error::ContextError::new(
+                format!("starting self-update script `{}`", script.display()),
+                error,
+            )
+            .with_suggestion("check that the script exists and is executable"),
+        )
+    })
 }
 
 fn run_cargo_update() -> Result<std::process::ExitStatus, OnceError> {
@@ -37,5 +43,10 @@ fn run_cargo_update() -> Result<std::process::ExitStatus, OnceError> {
         .args(args)
         .arg("--locked")
         .status()
-        .map_err(|error| OnceError::Io(format!("running cargo install: {error}")))
+        .map_err(|error| {
+            OnceError::Context(
+                crate::error::ContextError::new("starting Cargo to update Ino", error)
+                    .with_suggestion("install Rust and ensure `cargo` is available on PATH"),
+            )
+        })
 }

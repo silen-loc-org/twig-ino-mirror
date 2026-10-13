@@ -1,5 +1,4 @@
 use std::{
-    error::Error,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -16,12 +15,14 @@ use super::{
     operations, proxy, updater,
 };
 
+use crate::error::ContextError;
+
 const CHECK_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const SYSTEMD_DIR: &str = "/etc/systemd/system";
 const LAUNCHD_DIR: &str = "/Library/LaunchDaemons";
 const LAUNCHD_PREFIX: &str = "com.basecamp.";
 
-pub fn run(namespace: String, command: BackgroundCommand) -> Result<(), Box<dyn Error>> {
+pub fn run(namespace: String, command: BackgroundCommand) -> Result<(), OnceError> {
     match command {
         BackgroundCommand::Install(args) => install(&namespace, args.take_over_once)?,
         BackgroundCommand::Uninstall => uninstall(&namespace)?,
@@ -53,7 +54,15 @@ fn install(namespace: &str, take_over_once: bool) -> Result<(), OnceError> {
 
     let executable = std::env::current_exe()
         .and_then(fs::canonicalize)
-        .map_err(|error| OnceError::Io(format!("finding Ino executable: {error}")))?;
+        .map_err(|error| {
+            OnceError::Context(
+                ContextError::new(
+                    "finding the Ino executable for background-service installation",
+                    error,
+                )
+                .with_suggestion("verify that the Ino executable still exists and is accessible"),
+            )
+        })?;
     if let Err(error) = manager.install(&service_name, &executable, namespace) {
         if upstream_installed {
             let _ = manager.start_service(&upstream);
@@ -139,16 +148,17 @@ impl ServiceManager {
 
     fn install(&self, name: &str, executable: &Path, namespace: &str) -> Result<(), OnceError> {
         let path = self.service_path(name);
-        fs::create_dir_all(path.parent().expect("service path has parent"))?;
+        create_service_parent(&path)?;
         let content = match self.kind {
             ServiceKind::Systemd => systemd_unit(executable, namespace),
             ServiceKind::Launchd => launchd_plist(name, executable, namespace),
         };
-        fs::write(&path, content)?;
+        write_service_file(&path, &content)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644))
+                .map_err(|error| service_file_error("setting permissions on", &path, error))?;
         }
         let result = match self.kind {
             ServiceKind::Systemd => {
@@ -178,21 +188,13 @@ impl ServiceManager {
                     "systemctl",
                     &["disable", "--now", &format!("{name}.service")],
                 )?;
-                match fs::remove_file(&path) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error.into()),
-                }
+                remove_service_file(&path)?;
                 self.command("systemctl", &["daemon-reload"])
             }
             ServiceKind::Launchd => {
                 let label = format!("{LAUNCHD_PREFIX}{name}");
                 self.command("launchctl", &["bootout", &format!("system/{label}")])?;
-                match fs::remove_file(&path) {
-                    Ok(()) => Ok(()),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                    Err(error) => Err(error.into()),
-                }
+                remove_service_file(&path)
             }
         }
     }
@@ -228,18 +230,60 @@ impl ServiceManager {
     }
 
     fn command(&self, program: &str, args: &[&str]) -> Result<(), OnceError> {
-        let status = Command::new(program)
-            .args(args)
-            .status()
-            .map_err(|error| OnceError::Io(format!("running {program}: {error}")))?;
+        let status = Command::new(program).args(args).status().map_err(|error| {
+            OnceError::Context(
+                ContextError::new(format!("starting service manager `{program}`"), error)
+                    .with_suggestion(
+                        "check that the system service manager is installed and available on PATH",
+                    ),
+            )
+        })?;
         if status.success() {
             Ok(())
         } else {
-            Err(OnceError::Io(format!(
-                "{program} exited with status {status}"
+            Err(OnceError::Context(ContextError::new(
+                format!("running service manager `{program}`"),
+                std::io::Error::other(format!("command exited with status {status}")),
             )))
         }
     }
+}
+
+fn create_service_parent(path: &Path) -> Result<(), OnceError> {
+    let parent = path.parent().expect("service path has parent");
+    fs::create_dir_all(parent)
+        .map_err(|error| service_file_error("creating service directory", parent, error))
+}
+
+fn write_service_file(path: &Path, content: &str) -> Result<(), OnceError> {
+    fs::write(path, content)
+        .map_err(|error| service_file_error("writing service file", path, error))
+}
+
+fn remove_service_file(path: &Path) -> Result<(), OnceError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(service_file_error("removing service file", path, error)),
+    }
+}
+
+fn service_file_error(action: &str, path: &Path, error: std::io::Error) -> OnceError {
+    let suggestion = match error.kind() {
+        std::io::ErrorKind::PermissionDenied => {
+            Some("check that you have permission to access the system service directory")
+        }
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
+            Some("check that the service path points to a valid directory and file")
+        }
+        _ => None,
+    };
+    let context = ContextError::new(format!("{action} `{}`", path.display()), error);
+    let context = match suggestion {
+        Some(suggestion) => context.with_suggestion(suggestion),
+        None => context,
+    };
+    OnceError::Context(context)
 }
 
 fn systemd_unit(executable: &Path, namespace: &str) -> String {
@@ -291,7 +335,7 @@ async fn run_foreground(namespace: String, args: BackgroundRunArgs) -> Result<()
             Ok(updated) if updated => return Ok(()),
             Ok(_) => {}
             Err(error) if args.once => return Err(error),
-            Err(error) => eprintln!("ino: background check failed: {error}"),
+            Err(error) => report_background_error("running an Ino background check", error),
         }
         if args.once || wait_or_shutdown().await? {
             return Ok(());
@@ -344,7 +388,13 @@ async fn check_once(namespace_name: &str, no_self_update: bool) -> Result<bool, 
                 Ok(_) => state.record_update(&app_name, None),
                 Err(error) => {
                     state.record_update(&app_name, Some(&error.to_string()));
-                    eprintln!("ino: auto-update failed for {}: {error}", app.settings.host);
+                    report_background_error(
+                        format!(
+                            "automatically updating application at {:?}",
+                            app.settings.host
+                        ),
+                        error,
+                    );
                 }
             }
         }
@@ -362,16 +412,24 @@ async fn check_once(namespace_name: &str, no_self_update: bool) -> Result<bool, 
                 Ok(_) => state.record_backup(&app_name, None),
                 Err(error) => {
                     state.record_backup(&app_name, Some(&error.to_string()));
-                    eprintln!(
-                        "ino: auto-backup failed for {}: {error}",
-                        current_app.settings.host
+                    report_background_error(
+                        format!(
+                            "automatically backing up application at {:?} to `{}`",
+                            current_app.settings.host,
+                            filename.display()
+                        ),
+                        error,
                     );
                 }
             }
             if let Err(error) = backup::trim_old_backups(&app_name, path) {
-                eprintln!(
-                    "ino: backup retention failed for {}: {error}",
-                    current_app.settings.host
+                report_background_error(
+                    format!(
+                        "removing expired backups for application at {:?} from `{}`",
+                        current_app.settings.host,
+                        path.display()
+                    ),
+                    error,
                 );
             }
         }
@@ -394,6 +452,11 @@ fn backup_timestamp() -> String {
         now.minute(),
         now.second()
     )
+}
+
+fn report_background_error(context: impl Into<String>, error: OnceError) {
+    let error = OnceError::context(context, error);
+    eprintln!("{}", crate::error::format_cli_error(&error));
 }
 
 async fn wait_or_shutdown() -> Result<bool, OnceError> {
@@ -425,9 +488,14 @@ async fn wait_or_shutdown() -> Result<bool, OnceError> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::{fs, path::Path};
 
-    use super::{launchd_plist, require_handoff_confirmation, systemd_escape, systemd_unit};
+    use crate::error::format_cli_error;
+
+    use super::{
+        ServiceKind, ServiceManager, launchd_plist, require_handoff_confirmation, systemd_escape,
+        systemd_unit, write_service_file,
+    };
 
     #[test]
     fn background_handoff_requires_explicit_flag_when_once_service_exists() {
@@ -454,5 +522,44 @@ mod tests {
         );
         assert!(plist.contains("/opt/Ino &amp; Tools/ino"));
         assert!(plist.contains("<string>background</string>"));
+    }
+
+    #[test]
+    fn service_file_write_error_reports_path_cause_and_recovery_hint() {
+        let directory = tempfile::tempdir().unwrap();
+        let blocker = directory.path().join("not-a-directory");
+        fs::write(&blocker, "file").unwrap();
+        let path = blocker.join("ino-background.service");
+
+        let error = write_service_file(&path, "service contents").unwrap_err();
+        let report = format_cli_error(&error);
+
+        assert!(report.contains("writing service file"));
+        assert!(report.contains(path.to_string_lossy().as_ref()));
+        assert!(report.contains("Caused by:"));
+        assert!(
+            report
+                .contains("Try: check that the service path points to a valid directory and file")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_service_manager_reports_program_and_os_cause() {
+        let manager = ServiceManager {
+            kind: ServiceKind::Systemd,
+        };
+        let error = manager
+            .command("ino-service-manager-that-does-not-exist", &[])
+            .unwrap_err();
+        let report = format_cli_error(&error);
+
+        assert!(
+            report.contains("starting service manager `ino-service-manager-that-does-not-exist`")
+        );
+        assert!(report.contains("Caused by: No such file or directory"));
+        assert!(report.contains(
+            "Try: check that the system service manager is installed and available on PATH"
+        ));
     }
 }

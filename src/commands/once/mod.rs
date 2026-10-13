@@ -15,8 +15,8 @@ mod updater;
 use std::{error::Error, sync::Arc};
 
 use cli::{
-    BackupArgs, DeployArgs, ExecArgs, HostArgs, KeysCommand, OnceCli, OnceCommand, RemoveArgs,
-    RestoreArgs, ServerCommand, TeardownArgs,
+    BackgroundCommand, BackupArgs, DeployArgs, ExecArgs, HostArgs, KeysCommand, OnceCli,
+    OnceCommand, RemoveArgs, RestoreArgs, ServerCommand, TeardownArgs,
 };
 use docker::DockerEngine;
 use error::OnceError;
@@ -27,7 +27,9 @@ pub fn run(cli: OnceCli) -> Result<(), Box<dyn Error>> {
         Some(OnceCommand::Server {
             command: ServerCommand::Serve,
         }) => {
-            actix_web::rt::System::new().block_on(server::serve(namespace))?;
+            actix_web::rt::System::new()
+                .block_on(server::serve(namespace))
+                .map_err(|error| OnceError::context("starting the Ino management server", error))?;
         }
         Some(OnceCommand::Version) => {
             println!(
@@ -35,13 +37,20 @@ pub fn run(cli: OnceCli) -> Result<(), Box<dyn Error>> {
                 env!("CARGO_PKG_VERSION")
             );
         }
-        Some(OnceCommand::SelfUpdate) => updater::run()?,
-        Some(OnceCommand::Background { command }) => background::run(namespace, command)?,
+        Some(OnceCommand::SelfUpdate) => {
+            updater::run().map_err(|error| OnceError::context("updating Ino", error))?;
+        }
+        Some(OnceCommand::Background { command }) => {
+            let context = background_context(&namespace, &command);
+            background::run(namespace, command)
+                .map_err(|error| OnceError::context(context, error))?;
+        }
         Some(command) => {
+            let context = command_context(&command);
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()?;
-            runtime.block_on(async move {
+            let result = runtime.block_on(async move {
                 let engine = Arc::new(DockerEngine::connect()?);
                 let mut namespace = namespace::Namespace::restore(engine, namespace).await?;
                 match command {
@@ -95,7 +104,8 @@ pub fn run(cli: OnceCli) -> Result<(), Box<dyn Error>> {
                     } => unreachable!("handled before Tokio runtime creation"),
                 }
                 Ok::<(), OnceError>(())
-            })?;
+            });
+            result.map_err(|error| OnceError::context(context, error))?;
         }
         None => print_help(),
     }
@@ -129,7 +139,115 @@ fn print_help() {
 }
 
 pub fn exit_code(error: &(dyn Error + 'static)) -> Option<i32> {
-    error
-        .downcast_ref::<OnceError>()
-        .and_then(OnceError::exit_code)
+    let mut current = Some(error);
+    while let Some(error) = current {
+        if let Some(error) = error.downcast_ref::<OnceError>()
+            && let Some(exit_code) = error.exit_code()
+        {
+            return Some(exit_code);
+        }
+        current = error.source();
+    }
+    None
+}
+
+fn command_context(command: &OnceCommand) -> String {
+    match command {
+        OnceCommand::List => "listing Once applications".into(),
+        OnceCommand::Start(HostArgs { host }) => format!("starting Once application at {host:?}"),
+        OnceCommand::Stop(HostArgs { host }) => format!("stopping Once application at {host:?}"),
+        OnceCommand::Remove(RemoveArgs { host, .. }) => {
+            format!("removing Once application at {host:?}")
+        }
+        OnceCommand::Teardown(TeardownArgs { .. }) => "tearing down the Once namespace".into(),
+        OnceCommand::Deploy(DeployArgs { image, .. }) => {
+            format!("deploying Once application image `{image}`")
+        }
+        OnceCommand::Backup(BackupArgs { host, filename }) => format!(
+            "backing up Once application at {host:?} to `{}`",
+            filename.display()
+        ),
+        OnceCommand::Restore(RestoreArgs { filename }) => {
+            format!("restoring a Once application from `{}`", filename.display())
+        }
+        OnceCommand::Update(args) => format!("updating Once application at {:?}", args.host),
+        OnceCommand::Keys {
+            command: KeysCommand::Reset(args),
+        } => format!("resetting keys for Once application at {:?}", args.host),
+        OnceCommand::Keys {
+            command: KeysCommand::Set(args),
+        } => format!("setting keys for Once application at {:?}", args.host),
+        OnceCommand::Background { .. } => "running Once background tasks".into(),
+        OnceCommand::SelfUpdate => "updating Ino".into(),
+        OnceCommand::Exec(ExecArgs { host, .. }) => {
+            format!("executing a command in Once application at {host:?}")
+        }
+        OnceCommand::Version => "reading Ino and Once compatibility versions".into(),
+        OnceCommand::Server {
+            command: ServerCommand::Setup(args),
+        } => format!("setting up the Ino server at {:?}", args.host),
+        OnceCommand::Server {
+            command: ServerCommand::Serve,
+        } => "starting the Ino management server".into(),
+    }
+}
+
+fn background_context(namespace: &str, command: &BackgroundCommand) -> String {
+    let action = match command {
+        BackgroundCommand::Install(_) => "installing",
+        BackgroundCommand::Uninstall => "uninstalling",
+        BackgroundCommand::Run(_) => "running",
+    };
+    format!("{action} Ino background service in namespace {namespace:?}")
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::commands::once::cli::{
+        BackgroundCommand, ExecArgs, KeysCommand, KeysSetArgs, OnceCommand,
+    };
+
+    use super::{background_context, command_context, exit_code};
+    use crate::commands::once::error::OnceError;
+
+    #[test]
+    fn contextual_errors_preserve_child_command_exit_status() {
+        let error = OnceError::context(
+            "executing a command in an application",
+            OnceError::CommandExit(17),
+        );
+
+        assert_eq!(exit_code(&error), Some(17));
+    }
+
+    #[test]
+    fn command_context_does_not_echo_secret_values_or_exec_arguments() {
+        let keys = OnceCommand::Keys {
+            command: KeysCommand::Set(KeysSetArgs {
+                host: "books.example.test".into(),
+                secret_key_base: Some("super-secret-key".into()),
+                vapid: Some("private-vapid-key".into()),
+            }),
+        };
+        let keys_context = command_context(&keys);
+        assert!(keys_context.contains("books.example.test"));
+        assert!(!keys_context.contains("super-secret-key"));
+        assert!(!keys_context.contains("private-vapid-key"));
+
+        let exec = OnceCommand::Exec(ExecArgs {
+            host: "books.example.test".into(),
+            command: vec!["echo".into(), "private argument".into()],
+        });
+        let exec_context = command_context(&exec);
+        assert!(exec_context.contains("books.example.test"));
+        assert!(!exec_context.contains("private argument"));
+    }
+
+    #[test]
+    fn background_context_identifies_action_and_namespace() {
+        assert_eq!(
+            background_context("staging", &BackgroundCommand::Uninstall),
+            "uninstalling Ino background service in namespace \"staging\""
+        );
+    }
 }

@@ -2,6 +2,7 @@ use clap::{Parser, Subcommand};
 use std::error::Error;
 
 mod commands;
+mod error;
 
 #[derive(Parser)]
 #[command(
@@ -42,7 +43,7 @@ enum Commands {
 fn main() {
     if let Err(error) = run() {
         let exit_code = commands::once::exit_code(error.as_ref()).unwrap_or(1);
-        eprintln!("ino: {error}");
+        eprintln!("{}", error::format_cli_error(error.as_ref()));
         std::process::exit(exit_code);
     }
 }

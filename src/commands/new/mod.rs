@@ -1,5 +1,7 @@
 use std::{error::Error, fs};
 
+use crate::error::ContextError;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Semver {
     pub major: u32,
@@ -71,7 +73,17 @@ pub struct VersionInfo {
 
 /// Read the version from this project's `[package]` section, not a dependency.
 pub fn current_version() -> Result<Semver, Box<dyn Error>> {
-    let manifest = fs::read_to_string("Cargo.toml")?;
+    current_version_from_manifest(std::path::Path::new("Cargo.toml"))
+}
+
+fn current_version_from_manifest(path: &std::path::Path) -> Result<Semver, Box<dyn Error>> {
+    let manifest = fs::read_to_string(path).map_err(|error| {
+        ContextError::new(
+            format!("reading project manifest `{}`", path.display()),
+            error,
+        )
+        .with_suggestion("run this command from a Rust project directory containing Cargo.toml")
+    })?;
     let mut in_package = false;
 
     for line in manifest.lines() {
@@ -90,18 +102,31 @@ pub fn current_version() -> Result<Semver, Box<dyn Error>> {
                 .and_then(|value| value.strip_prefix('"'))
                 .and_then(|value| value.strip_suffix('"'))
         {
-            return Semver::parse(value);
+            return Semver::parse(value).map_err(|error| {
+                format!("invalid [package].version in `{}`: {error}", path.display()).into()
+            });
         }
     }
 
-    Err("Cargo.toml has no [package].version".into())
+    Err(format!("{} has no [package].version", path.display()).into())
 }
 
 pub fn version_info() -> Result<VersionInfo, Box<dyn Error>> {
-    let repo = git2::Repository::discover(".")?;
-    let head = repo.head()?.peel_to_commit()?;
-    let mut revwalk = repo.revwalk()?;
-    revwalk.push_head()?;
+    let repo = git2::Repository::discover(".").map_err(|error| {
+        ContextError::new("finding the project Git repository", error)
+            .with_suggestion("run this command from inside a Git working tree")
+    })?;
+    let head = repo
+        .head()
+        .map_err(|error| ContextError::new("reading the current Git revision", error))?
+        .peel_to_commit()
+        .map_err(|error| ContextError::new("resolving the current Git commit", error))?;
+    let mut revwalk = repo
+        .revwalk()
+        .map_err(|error| ContextError::new("reading Git history for version information", error))?;
+    revwalk
+        .push_head()
+        .map_err(|error| ContextError::new("walking Git history for version information", error))?;
     let autoincrement = revwalk.count();
     let commit_date = time::OffsetDateTime::from_unix_timestamp(head.time().seconds())?
         .date()
@@ -126,7 +151,26 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bump, Semver};
+    use crate::error::format_cli_error;
+
+    use super::{Bump, Semver, current_version_from_manifest};
+
+    #[test]
+    fn missing_manifest_reports_path_cause_and_recovery_hint() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("Cargo.toml");
+        let error = current_version_from_manifest(&path).unwrap_err();
+
+        let report = format_cli_error(error.as_ref());
+        assert!(report.contains("reading project manifest"));
+        assert!(report.contains(path.to_string_lossy().as_ref()));
+        assert!(report.contains("Caused by: No such file or directory"));
+        assert!(
+            report.contains(
+                "Try: run this command from a Rust project directory containing Cargo.toml"
+            )
+        );
+    }
 
     #[test]
     fn parses_versions_with_optional_v_prefix_and_metadata() {
