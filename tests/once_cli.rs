@@ -86,6 +86,28 @@ fn top_level_help_keeps_existing_commands_and_lists_once() {
 }
 
 #[test]
+fn skill_command_prints_the_once_deployment_skill() {
+    let output = ino(&["skill"]);
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    for instruction in [
+        "name: ino-once-deploy",
+        "LABEL remote=",
+        "ino.deploy.server",
+        "ino.deploy.host",
+        "port 80",
+        "`/up`",
+        "`/storage`",
+        "Cargo.toml",
+        "Cargo.lock",
+        "INO_API_KEY",
+    ] {
+        assert!(stdout.contains(instruction), "missing {instruction}");
+    }
+}
+
+#[test]
 fn clap_argument_errors_keep_their_usage_output() {
     let output = ino(&["once", "start"]);
 

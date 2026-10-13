@@ -1,25 +1,6 @@
 use std::error::Error;
 
-const GUIDANCE: &str = r#"# Dockerfile guidance
-
-When adding a `Dockerfile`, place it in the project root and define the image's
-registry name with a Docker `LABEL`:
-
-```dockerfile
-LABEL remote="owner/image"
-```
-
-Replace `owner/image` with this project's actual image name. The release command
-reads this label and uses it to build and push both the versioned image and the
-`latest` tag, so the name must match the image's registry repository.
-
-Before choosing the value, search the repository for how the remote image is
-named (for example, in existing Docker configuration, CI workflows, manifests,
-documentation, and Git or registry references). Reuse the established name when
-you can identify it. Do not guess: if the repository does not make the name
-clear, ask the user what the remote image name should be, then use that answer in
-the label.
-"#;
+const GUIDANCE: &str = include_str!("../../skills/ino-once/SKILL.md");
 
 pub fn run() -> Result<(), Box<dyn Error>> {
     print!("{GUIDANCE}");
@@ -31,9 +12,30 @@ mod tests {
     use super::GUIDANCE;
 
     #[test]
-    fn guidance_documents_remote_label_and_image_name_discovery() {
-        assert!(GUIDANCE.contains("LABEL remote=\"owner/image\""));
-        assert!(GUIDANCE.contains("search the repository"));
-        assert!(GUIDANCE.contains("ask the user"));
+    fn guidance_documents_the_once_runtime_and_image_labels() {
+        for requirement in [
+            "LABEL remote=",
+            "ino.deploy.server",
+            "ino.deploy.host",
+            "port 80",
+            "`/up`",
+            "`/storage`",
+        ] {
+            assert!(GUIDANCE.contains(requirement), "missing {requirement}");
+        }
+    }
+
+    #[test]
+    fn guidance_documents_release_preflight_and_safe_discovery() {
+        for requirement in [
+            "Cargo.toml",
+            "Cargo.lock",
+            "Git working tree",
+            "not guess",
+            "INO_API_KEY",
+            "Do not claim the app is live",
+        ] {
+            assert!(GUIDANCE.contains(requirement), "missing {requirement}");
+        }
     }
 }

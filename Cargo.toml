@@ -1,6 +1,6 @@
 [package]
 name = "ino"
-version = "0.5.11"
+version = "0.5.12"
 edition = "2024"
 repository = "https://twig.silenlocatelli.ch/twig/ino"
 

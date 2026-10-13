@@ -40,9 +40,13 @@ fresh checkout can build even before that local lockfile is committed.
 Run `ino new` to print the package semver, commit-count autoincrement, latest
 commit date, and full commit hash.
 
-#### Dockerfile guidance
-Run `ino skill` to print Markdown guidance for creating a root `Dockerfile`,
-including how to determine the image name for its required `LABEL remote`.
+#### Agent deployment skill
+Run `ino skill` to print a reusable agent skill in Markdown. Give it to an agent
+to build or adapt an app for Once, prepare the root `Dockerfile` and deployment
+labels, and check readiness before release. The skill covers port 80, `/up`,
+persistent `/storage`, and the labels Ino reads when `ino` builds, pushes, and
+deploys the app. `ino skill` only prints instructions; running `ino` with no
+subcommand remains the existing release command.
 
 #### Run commands with injected version environment variables
 Run `ino exec <command...>` to execute a command with all determined versions
