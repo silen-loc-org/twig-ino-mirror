@@ -319,7 +319,9 @@ async fn confirm_deployment(
     }
 }
 
-fn application_collection_endpoint(base: &reqwest::Url) -> Result<reqwest::Url, Box<dyn Error>> {
+pub fn application_collection_endpoint(
+    base: &reqwest::Url,
+) -> Result<reqwest::Url, Box<dyn Error>> {
     let mut url = base.clone();
     url.path_segments_mut()
         .map_err(|()| "deployment server URL cannot be used as a base URL")?

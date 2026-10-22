@@ -117,6 +117,16 @@ With neither deployment label, existing release behavior is unchanged. A
 partial label pair or missing key fails before release side effects. The server
 URL must be HTTPS, except loopback HTTP for local tests.
 
+Before the first release, run `ino once remote ensure` from the app project.
+It reads the same deployment labels, requires `INO_API_KEY` in a local
+`.ino.env`, and adds `.ino.env` to `.gitignore`. If `.ino.env` is missing, the
+command creates it with an empty `INO_API_KEY=` line and fails so you can fill
+it in. Once the key is set, the command lists the server's apps; if
+`ino.deploy.host` is missing, it asks for confirmation and then asks the server
+to create it from `remote:<Cargo.toml version>` with `POST /api/v1/apps`.
+Existing apps are left unchanged; use the normal release to update them. The
+image must already be pushed to the registry.
+
 If replacing the server itself interrupts the release client's request, Ino
 confirms the result by polling the authenticated app list until the target host
 reports the requested image running. This avoids reporting a successful

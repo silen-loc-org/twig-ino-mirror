@@ -53,6 +53,17 @@ pub enum OnceCommand {
         #[command(subcommand)]
         command: ServerCommand,
     },
+    /// Manage the app on the remote Ino server
+    Remote {
+        #[command(subcommand)]
+        command: RemoteCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RemoteCommand {
+    /// Create the Dockerfile's deployment app on the remote server if it is missing
+    Ensure,
 }
 
 #[derive(Debug, Subcommand)]

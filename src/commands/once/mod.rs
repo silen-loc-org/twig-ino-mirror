@@ -8,6 +8,7 @@ mod model;
 mod namespace;
 mod operations;
 mod proxy;
+mod remote;
 mod server;
 mod settings;
 mod updater;
@@ -16,7 +17,7 @@ use std::{error::Error, sync::Arc};
 
 use cli::{
     BackgroundCommand, BackupArgs, DeployArgs, ExecArgs, HostArgs, KeysCommand, OnceCli,
-    OnceCommand, RemoveArgs, RestoreArgs, ServerCommand, TeardownArgs,
+    OnceCommand, RemoteCommand, RemoveArgs, RestoreArgs, ServerCommand, TeardownArgs,
 };
 use docker::DockerEngine;
 use error::OnceError;
@@ -36,6 +37,11 @@ pub fn run(cli: OnceCli) -> Result<(), Box<dyn Error>> {
                 "ino {} (Once compatibility v0.3.4)",
                 env!("CARGO_PKG_VERSION")
             );
+        }
+        Some(OnceCommand::Remote {
+            command: RemoteCommand::Ensure,
+        }) => {
+            remote::ensure()?;
         }
         Some(OnceCommand::SelfUpdate) => {
             updater::run().map_err(|error| OnceError::context("updating Ino", error))?;
@@ -92,7 +98,9 @@ pub fn run(cli: OnceCli) -> Result<(), Box<dyn Error>> {
                     } => {
                         operations::set_keys(&mut namespace, &args).await?;
                     }
-                    OnceCommand::Background { .. } | OnceCommand::SelfUpdate => {
+                    OnceCommand::Remote { .. }
+                    | OnceCommand::Background { .. }
+                    | OnceCommand::SelfUpdate => {
                         unreachable!("handled before Docker setup")
                     }
                     OnceCommand::Version => unreachable!("handled above"),
@@ -136,6 +144,7 @@ fn print_help() {
     println!("  background Manage scheduled backups and updates");
     println!("  version  Print Ino and Once compatibility versions");
     println!("  server   Run or set up the Ino VPS management server");
+    println!("  remote   Manage the app on the remote Ino server");
 }
 
 pub fn exit_code(error: &(dyn Error + 'static)) -> Option<i32> {
@@ -189,6 +198,9 @@ fn command_context(command: &OnceCommand) -> String {
         OnceCommand::Server {
             command: ServerCommand::Serve,
         } => "starting the Ino management server".into(),
+        OnceCommand::Remote {
+            command: RemoteCommand::Ensure,
+        } => "ensuring the remote app exists".into(),
     }
 }
 
