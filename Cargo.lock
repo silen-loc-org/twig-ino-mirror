@@ -1262,7 +1262,7 @@ dependencies = [
 
 [[package]]
 name = "ino"
-version = "0.5.3"
+version = "0.5.15"
 dependencies = [
  "actix-web",
  "base64 0.22.1",
