@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     error::Error,
     fs,
     io::{self, BufRead, Write},
@@ -14,12 +15,16 @@ use crate::commands::{
 };
 
 const ENV_FILE: &str = ".ino.env";
-const ENV_TEMPLATE: &str =
-    "# Local Ino deployment secrets. Never commit this file.\nINO_API_KEY=\n";
+const ENV_TEMPLATE: &str = "# Local Ino deployment settings. Never commit this file.\n# Every KEY=VALUE besides INO_API_KEY is passed to the remote app as its environment.\nINO_API_KEY=\n";
 
 #[derive(Deserialize)]
 struct AppSummary {
     host: String,
+}
+
+struct LocalEnv {
+    api_key: String,
+    app_env: HashMap<String, String>,
 }
 
 pub fn ensure() -> Result<(), Box<dyn Error>> {
@@ -29,32 +34,53 @@ pub fn ensure() -> Result<(), Box<dyn Error>> {
     let target = metadata.deployment.ok_or(
         "Dockerfile must declare ino.deploy.server and ino.deploy.host labels to ensure a remote app",
     )?;
-    let api_key = read_api_key()?;
+    let local = read_local_env()?;
     let image = format!("{}:{}", metadata.remote, new::current_version()?);
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(ensure_app(&target, &api_key, &image))
+    runtime.block_on(ensure_app(&target, &local, &image))
 }
 
-fn read_api_key() -> Result<String, Box<dyn Error>> {
+fn read_local_env() -> Result<LocalEnv, Box<dyn Error>> {
     ensure_gitignored()?;
     let path = Path::new(ENV_FILE);
     if !path.exists() {
         fs::write(path, ENV_TEMPLATE)?;
         return Err(format!(
-            "created {ENV_FILE}; set INO_API_KEY in it and run this command again"
+            "created {ENV_FILE}; set INO_API_KEY and the app environment in it and run this command again"
         )
         .into());
     }
-    fs::read_to_string(path)?
-        .lines()
-        .map(str::trim)
-        .find_map(|line| line.strip_prefix("INO_API_KEY="))
-        .map(|value| value.trim().trim_matches(['"', '\'']).to_owned())
+
+    let mut api_key = None;
+    let mut app_env = HashMap::new();
+    for line in fs::read_to_string(path)?.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((name, value)) = line.split_once('=') else {
+            return Err(format!("{ENV_FILE} lines must be KEY=VALUE").into());
+        };
+        let name = name.trim();
+        let value = value.trim().trim_matches(['"', '\'']).to_owned();
+        if name == "INO_API_KEY" {
+            api_key = Some(value);
+        } else {
+            app_env.insert(name.to_owned(), value);
+        }
+    }
+
+    let api_key = std::env::var("INO_API_KEY")
+        .ok()
         .filter(|key| !key.is_empty())
-        .ok_or_else(|| format!("set INO_API_KEY in {ENV_FILE} and run this command again").into())
+        .or_else(|| api_key.filter(|key| !key.is_empty()))
+        .ok_or_else(|| {
+            format!("set INO_API_KEY in the environment or {ENV_FILE} and run this command again")
+        })?;
+    Ok(LocalEnv { api_key, app_env })
 }
 
 fn ensure_gitignored() -> io::Result<()> {
@@ -77,9 +103,10 @@ fn ensure_gitignored() -> io::Result<()> {
 
 async fn ensure_app(
     target: &DeploymentTarget,
-    api_key: &str,
+    local: &LocalEnv,
     image: &str,
 ) -> Result<(), Box<dyn Error>> {
+    let api_key = local.api_key.as_str();
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(150))
         .build()?;
@@ -118,7 +145,7 @@ async fn ensure_app(
         .bearer_auth(api_key)
         .json(&serde_json::json!({
             "image": image,
-            "settings": {"host": target.host},
+            "settings": {"host": target.host, "env": local.app_env},
         }))
         .send()
         .await?;
