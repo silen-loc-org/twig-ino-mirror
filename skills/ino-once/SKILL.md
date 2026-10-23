@@ -103,7 +103,9 @@ LABEL remote="owner/app" \
   `INO_API_KEY`. Check secret presence without printing or storing its value.
 - Ino's current release flow builds and pushes the versioned image plus `latest`,
   then pushes a Git release and asks the authenticated deployment server to
-  update the app. The deployment server verifies `/up` during deploy.
+  update the app. The deployment server verifies `/up` during deploy. For the
+  first deployment of a new app, the user runs `ino once remote create` instead
+  of `ino`; it prompts before releasing and creating the app.
 - Treat a missing `Cargo.toml`/`Cargo.lock`, DNS record, registry login,
   deployment server, or API key as an explicit blocker. Do not claim the domain
   alone makes these machine-side capabilities appear automatically.

@@ -17,7 +17,72 @@ pub struct DeploymentTarget {
     pub host: String,
 }
 
+#[derive(Debug, Clone)]
+pub enum DeployAction {
+    Update,
+    Create {
+        api_key: String,
+        env: HashMap<String, String>,
+    },
+}
+
+struct DeploymentContext {
+    target: DeploymentTarget,
+    api_key: String,
+    client: reqwest::Client,
+    runtime: tokio::runtime::Runtime,
+}
+
+impl DeploymentContext {
+    fn prepare(target: DeploymentTarget, action: &DeployAction) -> Result<Self, Box<dyn Error>> {
+        let api_key = match action {
+            DeployAction::Update => std::env::var("INO_API_KEY")
+                .ok()
+                .filter(|key| !key.is_empty())
+                .ok_or("INO_API_KEY must be set for an opted-in deployment")?,
+            DeployAction::Create { api_key, .. } => api_key.clone(),
+        };
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(150))
+            .build()
+            .map_err(|error| ContextError::new("configuring deployment HTTP client", error))?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| ContextError::new("starting deployment runtime", error))?;
+        runtime.block_on(check_app_presence(&client, &target, &api_key, action))?;
+        Ok(Self {
+            target,
+            api_key,
+            client,
+            runtime,
+        })
+    }
+
+    fn deploy(&self, action: &DeployAction, image: &str) -> Result<(), Box<dyn Error>> {
+        match action {
+            DeployAction::Update => self.runtime.block_on(update_deployment(
+                &self.client,
+                &self.target,
+                &self.api_key,
+                image,
+            )),
+            DeployAction::Create { env, .. } => self.runtime.block_on(create_app(
+                &self.client,
+                &self.target,
+                &self.api_key,
+                image,
+                env,
+            )),
+        }
+    }
+}
+
 pub fn run(requested_bump: Bump) -> Result<(), Box<dyn Error>> {
+    run_release(requested_bump, &DeployAction::Update)
+}
+
+pub fn run_release(requested_bump: Bump, action: &DeployAction) -> Result<(), Box<dyn Error>> {
     let bump = match requested_bump {
         Bump::Auto => auto_bump()?,
         explicit => explicit,
@@ -40,19 +105,18 @@ pub fn run(requested_bump: Bump) -> Result<(), Box<dyn Error>> {
         None
     };
     let docker_image = metadata.as_ref().map(|metadata| metadata.remote.clone());
-    let api_key = if metadata
+    let target = metadata
         .as_ref()
-        .is_some_and(|metadata| metadata.deployment.is_some())
-    {
-        Some(
-            std::env::var("INO_API_KEY")
-                .ok()
-                .filter(|key| !key.is_empty())
-                .ok_or("INO_API_KEY must be set for an opted-in deployment")?,
-        )
-    } else {
-        None
-    };
+        .and_then(|metadata| metadata.deployment.clone());
+    if target.is_none() && matches!(action, DeployAction::Create { .. }) {
+        return Err(
+            "creating a remote app requires ino.deploy.server and ino.deploy.host labels in the Dockerfile"
+                .into(),
+        );
+    }
+    let deployment = target
+        .map(|target| DeploymentContext::prepare(target, action))
+        .transpose()?;
 
     // Bump both package version records before building. Cargo.lock is kept in
     // the working tree for the locked image build but intentionally excluded
@@ -89,29 +153,21 @@ pub fn run(requested_bump: Bump) -> Result<(), Box<dyn Error>> {
     )?;
     run_command("git", &["push"])?;
 
-    if let (Some(metadata), Some(api_key)) = (&metadata, api_key.as_deref())
-        && let Some(target) = &metadata.deployment
-    {
-        let image = format!("{}:{version}", metadata.remote);
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(150))
-            .build()
-            .map_err(|error| ContextError::new("configuring deployment HTTP client", error))?;
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .map_err(|error| ContextError::new("starting deployment runtime", error))?;
-        runtime
-            .block_on(update_deployment(&client, target, api_key, &image))
-            .map_err(|error| {
-                ContextError::new(
-                    format!("deploying image `{image}` to `{}`", target.host),
-                    std::io::Error::other(error.to_string()),
-                )
-            })?;
+    if let (Some(deployment), Some(remote)) = (&deployment, &docker_image) {
+        let image = format!("{remote}:{version}");
+        deployment.deploy(action, &image).map_err(|error| {
+            ContextError::new(
+                format!("deploying image `{image}` to `{}`", deployment.target.host),
+                std::io::Error::other(error.to_string()),
+            )
+        })?;
+        let outcome = match action {
+            DeployAction::Update => "deployed",
+            DeployAction::Create { .. } => "created",
+        };
         println!(
-            "bumped Cargo.toml to {version}; released {image}; deployed {}",
-            target.host
+            "bumped Cargo.toml to {version}; released {image}; {outcome} {}",
+            deployment.target.host
         );
         return Ok(());
     }
@@ -254,6 +310,100 @@ struct DeploymentStatus {
     running: bool,
 }
 
+#[derive(Deserialize)]
+struct ErrorBody {
+    error: ErrorDetail,
+}
+
+#[derive(Deserialize)]
+struct ErrorDetail {
+    code: String,
+    message: String,
+}
+
+async fn rejection_detail(response: reqwest::Response) -> String {
+    let status = response.status();
+    match response.json::<ErrorBody>().await {
+        Ok(body) => format!(
+            "HTTP {status}: {} ({})",
+            body.error.message, body.error.code
+        ),
+        Err(_) => format!("HTTP {status}"),
+    }
+}
+
+pub async fn deployed_hosts(
+    client: &reqwest::Client,
+    target: &DeploymentTarget,
+    api_key: &str,
+) -> Result<Vec<String>, Box<dyn Error>> {
+    let response = client
+        .get(application_collection_endpoint(&target.server)?)
+        .bearer_auth(api_key)
+        .send()
+        .await?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "deployment server rejected the app list ({})",
+            rejection_detail(response).await
+        )
+        .into());
+    }
+    let apps: Vec<DeploymentStatus> = response.json().await?;
+    Ok(apps.into_iter().map(|app| app.host).collect())
+}
+
+async fn check_app_presence(
+    client: &reqwest::Client,
+    target: &DeploymentTarget,
+    api_key: &str,
+    action: &DeployAction,
+) -> Result<(), Box<dyn Error>> {
+    let present = deployed_hosts(client, target, api_key)
+        .await?
+        .contains(&target.host);
+    match (action, present) {
+        (DeployAction::Update, false) => Err(format!(
+            "app {} does not exist on {}; create it first with `ino once remote create`",
+            target.host, target.server
+        )
+        .into()),
+        (DeployAction::Create { .. }, true) => Err(format!(
+            "app {} already exists on {}; release with `ino` to update it",
+            target.host, target.server
+        )
+        .into()),
+        _ => Ok(()),
+    }
+}
+
+pub async fn create_app(
+    client: &reqwest::Client,
+    target: &DeploymentTarget,
+    api_key: &str,
+    image: &str,
+    env: &HashMap<String, String>,
+) -> Result<(), Box<dyn Error>> {
+    let response = client
+        .post(application_collection_endpoint(&target.server)?)
+        .bearer_auth(api_key)
+        .timeout(Duration::from_secs(130))
+        .json(&serde_json::json!({
+            "image": image,
+            "settings": {"host": target.host, "env": env},
+        }))
+        .send()
+        .await?;
+    if response.status().is_success() {
+        return Ok(());
+    }
+    Err(format!(
+        "deployment server could not create the app ({})",
+        rejection_detail(response).await
+    )
+    .into())
+}
+
 pub async fn update_deployment(
     client: &reqwest::Client,
     target: &DeploymentTarget,
@@ -271,8 +421,8 @@ pub async fn update_deployment(
     match response {
         Ok(response) if response.status().is_success() => Ok(()),
         Ok(response) if response.status().is_client_error() => Err(format!(
-            "deployment server rejected the update (HTTP {})",
-            response.status()
+            "deployment server rejected the update ({})",
+            rejection_detail(response).await
         )
         .into()),
         Ok(_) | Err(_) => confirm_deployment(client, target, api_key, image).await,
@@ -574,6 +724,7 @@ fn run_command(program: &str, args: &[&str]) -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use std::{
+        collections::HashMap,
         net::TcpListener,
         sync::{
             Arc, Mutex,
@@ -589,8 +740,9 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        Bump, DeploymentTarget, infer_bump, lockfile_with_package_version, manifest_package_name,
-        parse_image_metadata, run_command, update_deployment,
+        Bump, DeployAction, DeploymentTarget, check_app_presence, create_app, infer_bump,
+        lockfile_with_package_version, manifest_package_name, parse_image_metadata, run_command,
+        update_deployment,
     };
 
     #[cfg(unix)]
@@ -762,8 +914,11 @@ mod tests {
         api_key: String,
         host: String,
         image: String,
+        app_exists: bool,
         patch_status: StatusCode,
         patch_bodies: Arc<Mutex<Vec<Value>>>,
+        post_status: StatusCode,
+        post_bodies: Arc<Mutex<Vec<Value>>>,
         list_reads: Arc<AtomicUsize>,
     }
 
@@ -774,7 +929,11 @@ mod tests {
             App::new()
                 .app_data(web::Data::new(state.clone()))
                 .route("/api/v1/apps/{host}", web::patch().to(fake_patch))
-                .route("/api/v1/apps", web::get().to(fake_list))
+                .service(
+                    web::resource("/api/v1/apps")
+                        .route(web::get().to(fake_list))
+                        .route(web::post().to(fake_post)),
+                )
         })
         .listen(listener)
         .unwrap()
@@ -806,6 +965,31 @@ mod tests {
         HttpResponse::build(state.patch_status).finish()
     }
 
+    async fn fake_post(
+        request: HttpRequest,
+        body: web::Json<Value>,
+        state: web::Data<FakeApiState>,
+    ) -> HttpResponse {
+        if request
+            .headers()
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            != Some(format!("Bearer {}", state.api_key).as_str())
+        {
+            return HttpResponse::Unauthorized().finish();
+        }
+        state.post_bodies.lock().unwrap().push(body.into_inner());
+        if state.post_status.is_success() {
+            return HttpResponse::build(state.post_status).finish();
+        }
+        HttpResponse::build(state.post_status).json(json!({
+            "error": {
+                "code": "backend_unavailable",
+                "message": "the Docker deployment operation failed"
+            }
+        }))
+    }
+
     async fn fake_list(request: HttpRequest, state: web::Data<FakeApiState>) -> HttpResponse {
         if request
             .headers()
@@ -816,6 +1000,9 @@ mod tests {
             return HttpResponse::Unauthorized().finish();
         }
         state.list_reads.fetch_add(1, Ordering::SeqCst);
+        if !state.app_exists {
+            return HttpResponse::Ok().json(json!([]));
+        }
         HttpResponse::Ok().json(json!([{
             "host": state.host,
             "image": state.image,
@@ -828,8 +1015,11 @@ mod tests {
             api_key: "local-test-token".into(),
             host: "writer.example.test".into(),
             image: "owner/app:v2".into(),
+            app_exists: true,
             patch_status,
             patch_bodies: Arc::new(Mutex::new(Vec::new())),
+            post_status: StatusCode::CREATED,
+            post_bodies: Arc::new(Mutex::new(Vec::new())),
             list_reads: Arc::new(AtomicUsize::new(0)),
         }
     }
@@ -871,6 +1061,119 @@ mod tests {
             .unwrap();
 
         assert_eq!(state.list_reads.load(Ordering::SeqCst), 1);
+        handle.stop(true).await;
+    }
+
+    #[actix_web::test]
+    async fn remote_app_creation_posts_only_image_host_and_env() {
+        let state = FakeApiState {
+            app_exists: false,
+            ..fake_state(StatusCode::OK)
+        };
+        let (server, handle) = fake_api(state.clone());
+        let target = DeploymentTarget {
+            server,
+            host: state.host.clone(),
+        };
+        let client = reqwest::Client::new();
+        let env = std::collections::HashMap::from([("MODE".to_owned(), "prod".to_owned())]);
+
+        create_app(&client, &target, &state.api_key, "owner/app:v1", &env)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            state.post_bodies.lock().unwrap().as_slice(),
+            [json!({
+                "image": "owner/app:v1",
+                "settings": {"host": "writer.example.test", "env": {"MODE": "prod"}}
+            })]
+        );
+        handle.stop(true).await;
+    }
+
+    #[actix_web::test]
+    async fn remote_app_creation_reports_the_server_error_code() {
+        let state = FakeApiState {
+            app_exists: false,
+            post_status: StatusCode::BAD_GATEWAY,
+            ..fake_state(StatusCode::OK)
+        };
+        let (server, handle) = fake_api(state.clone());
+        let target = DeploymentTarget {
+            server,
+            host: state.host.clone(),
+        };
+        let client = reqwest::Client::new();
+
+        let error = create_app(
+            &client,
+            &target,
+            &state.api_key,
+            "owner/app:v1",
+            &HashMap::new(),
+        )
+        .await
+        .unwrap_err();
+
+        let message = error.to_string();
+        assert!(message.contains("HTTP 502"), "{message}");
+        assert!(message.contains("backend_unavailable"), "{message}");
+        handle.stop(true).await;
+    }
+
+    #[actix_web::test]
+    async fn presence_check_stops_updates_for_missing_apps_and_creations_for_existing_apps() {
+        let missing = FakeApiState {
+            app_exists: false,
+            ..fake_state(StatusCode::OK)
+        };
+        let (server, handle) = fake_api(missing.clone());
+        let target = DeploymentTarget {
+            server,
+            host: missing.host.clone(),
+        };
+        let client = reqwest::Client::new();
+
+        let error = check_app_presence(&client, &target, &missing.api_key, &DeployAction::Update)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("ino once remote create"));
+        assert!(missing.patch_bodies.lock().unwrap().is_empty());
+        check_app_presence(
+            &client,
+            &target,
+            &missing.api_key,
+            &DeployAction::Create {
+                api_key: missing.api_key.clone(),
+                env: HashMap::new(),
+            },
+        )
+        .await
+        .unwrap();
+        handle.stop(true).await;
+
+        let present = fake_state(StatusCode::OK);
+        let (server, handle) = fake_api(present.clone());
+        let target = DeploymentTarget {
+            server,
+            host: present.host.clone(),
+        };
+        check_app_presence(&client, &target, &present.api_key, &DeployAction::Update)
+            .await
+            .unwrap();
+        let error = check_app_presence(
+            &client,
+            &target,
+            &present.api_key,
+            &DeployAction::Create {
+                api_key: present.api_key.clone(),
+                env: HashMap::new(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("already exists"));
         handle.stop(true).await;
     }
 }

@@ -152,4 +152,7 @@ push when both opt-in labels are present. See
 For an app image to deploy after release, add both `ino.deploy.server` and
 `ino.deploy.host` Dockerfile labels and provide `INO_API_KEY` only in the local
 release environment. The server URL and app host are non-secret labels; the
-bearer key must never be baked into the image. See the server guide for details.
+bearer key must never be baked into the image. For a brand-new app, run
+`ino once remote create` for the first deploy instead of `ino`; it releases the
+project and creates the app on the server, prompting before each step. See the
+server guide for details.

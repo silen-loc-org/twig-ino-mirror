@@ -117,16 +117,25 @@ With neither deployment label, existing release behavior is unchanged. A
 partial label pair or missing key fails before release side effects. The server
 URL must be HTTPS, except loopback HTTP for local tests.
 
-Before the first release, run `ino once remote ensure` from the app project.
-It reads the same deployment labels and `.ino.env`. `INO_API_KEY` comes from the
-environment if set, otherwise from `.ino.env`; every other `KEY=VALUE` line in
-`.ino.env` is sent as the app's environment. It also adds `.ino.env` to
-`.gitignore`. If `.ino.env` is missing,
-the command creates it and fails so you can fill it in. If the app is missing
-on the server, the command asks for confirmation and then asks the server to
-create it from `remote:<Cargo.toml version>` with `POST /api/v1/apps`.
-Existing apps are left unchanged; use the normal release to update them. The
-image must already be pushed to the registry.
+To create a new app, run `ino once remote create` from the Rust project. It reads
+the deployment labels from the Dockerfile, then asks interactively for:
+
+- the Ino server API key, unless `INO_API_KEY` is already set (input is hidden);
+- the app's environment variables, as `KEY=VALUE` lines, ended by a blank line.
+
+It warns if the host does not resolve yet and asks for confirmation. It then runs
+the normal release (version bump, image build and push, Git commit and push) and
+asks the server to create the app with `POST /api/v1/apps`. The app is created
+from the image it just pushed. Creation failures show the server's error code.
+If creation fails after the release was pushed, run `ino once remote create`
+again; it releases a new version and retries.
+
+Release checks the server before it builds anything. A missing app stops the
+release and points to `ino once remote create`; `create` stops if the app
+already exists and points to `ino`.
+
+Deployment currently supports Rust projects only, because versions are read from
+`Cargo.toml`.
 
 If replacing the server itself interrupts the release client's request, Ino
 confirms the result by polling the authenticated app list until the target host

@@ -39,9 +39,9 @@ pub fn run(cli: OnceCli) -> Result<(), Box<dyn Error>> {
             );
         }
         Some(OnceCommand::Remote {
-            command: RemoteCommand::Ensure,
+            command: RemoteCommand::Create,
         }) => {
-            remote::ensure()?;
+            remote::create()?;
         }
         Some(OnceCommand::SelfUpdate) => {
             updater::run().map_err(|error| OnceError::context("updating Ino", error))?;
@@ -199,8 +199,8 @@ fn command_context(command: &OnceCommand) -> String {
             command: ServerCommand::Serve,
         } => "starting the Ino management server".into(),
         OnceCommand::Remote {
-            command: RemoteCommand::Ensure,
-        } => "ensuring the remote app exists".into(),
+            command: RemoteCommand::Create,
+        } => "creating the remote app".into(),
     }
 }
 

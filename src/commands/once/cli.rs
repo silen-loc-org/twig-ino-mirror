@@ -62,8 +62,8 @@ pub enum OnceCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum RemoteCommand {
-    /// Create the Dockerfile's deployment app on the remote server if it is missing
-    Ensure,
+    /// Release this project and create its new deployment app on the remote server
+    Create,
 }
 
 #[derive(Debug, Subcommand)]
