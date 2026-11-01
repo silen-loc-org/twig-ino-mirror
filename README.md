@@ -19,8 +19,14 @@ Ino determines multiple versions simultaneously:
 ### Commands
 
 #### Install
-Run `mise run install` to build the Zig binary and install it to
-`$INO_PREFIX/bin` (default: `~/.local/bin`).
+Run `mise run install` to build the Zig binary and install it over the `ino`
+that is already on your PATH. A binary previously installed with
+`cargo install` (`~/.cargo/bin/ino`) is overwritten, since `~/.cargo/bin`
+usually comes before `~/.local/bin`; otherwise it installs to `$INO_PREFIX/bin`
+(default: `~/.local/bin`). The task then verifies that `ino` resolves to the
+freshly built file and reports the version from `build.zig.zon`, failing if a
+stale binary still shadows it. Set `INO_PREFIX` to force a different prefix
+(its `bin` directory must be on PATH for the check to pass).
 
 #### Release
 Run `ino` (or `ino auto`) to automatically bump the package version based on the

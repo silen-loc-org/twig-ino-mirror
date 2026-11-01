@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+#MISE description="Build, install, and verify ino on PATH (overwrites cargo-installed ino; INO_PREFIX overrides the prefix)"
+
+# Build once, then make sure the `ino` people actually run is that fresh build:
+#   1. Overwrite the `ino` installed by `cargo install` when one exists, since
+#      ~/.cargo/bin usually precedes ~/.local/bin on PATH and would otherwise
+#      keep returning the old cargo build.
+#   2. Otherwise install to $INO_PREFIX/bin (default ~/.local/bin).
+#   3. Check that `ino` on PATH resolves to the installed file and reports the
+#      version from build.zig.zon, so a stale or shadowed binary fails the task
+#      instead of silently staying on PATH.
+# Set INO_PREFIX to force a different prefix (the check then requires its bin
+# directory to be on PATH).
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+
+fail() {
+  echo "install: $*" >&2
+  exit 1
+}
+
+manifest_version="$(sed -n 's/^[[:space:]]*\.version = "\([^"]*\)".*/\1/p' build.zig.zon | head -n 1)"
+[[ -n "$manifest_version" ]] || fail "could not read .version from build.zig.zon"
+
+echo "Building ino $manifest_version..."
+zig build -Doptimize=ReleaseSafe
+built="$root/zig-out/bin/ino"
+[[ -x "$built" ]] || fail "build did not produce $built"
+
+cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+if [[ -n "${INO_PREFIX:-}" ]]; then
+  install_dir="$INO_PREFIX/bin"
+elif [[ -e "$cargo_bin/ino" ]]; then
+  install_dir="$cargo_bin"
+else
+  install_dir="$HOME/.local/bin"
+fi
+
+install -d "$install_dir"
+install -m 755 "$built" "$install_dir/ino"
+echo "Installed ino $manifest_version to $install_dir/ino"
+
+# Check the result: PATH must resolve to this binary, and it must be the build
+# just installed rather than a stale copy shadowing it.
+resolved="$(command -v ino || true)"
+[[ -n "$resolved" ]] || fail "$install_dir is not on PATH; add it (e.g. export PATH=\"$install_dir:\$PATH\") and rerun"
+resolved="$(cd "$(dirname "$resolved")" && pwd -P)/$(basename "$resolved")"
+installed="$(cd "$install_dir" && pwd -P)/ino"
+[[ "$resolved" == "$installed" ]] || fail "ino resolves to $resolved, not $installed; remove the stale binary or put $install_dir first in PATH"
+
+if ! reported="$("$resolved" --version 2>&1)"; then
+  fail "$resolved --version failed: $reported"
+fi
+[[ "$reported" == "ino $manifest_version" ]] || fail "$installed reports '$reported', expected 'ino $manifest_version'"
+
+echo "Verified: $resolved reports $reported"

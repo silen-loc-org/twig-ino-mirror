@@ -5,10 +5,6 @@ zig = "0.14.1"
 description = "Build the Zig binary"
 run = "zig build -Doptimize=ReleaseSafe"
 
-[tasks.install]
-description = "Build and install the ino binary (INO_PREFIX, default ~/.local)"
-run = "zig build -Doptimize=ReleaseSafe --prefix \"${INO_PREFIX:-$HOME/.local}\""
-
 [tasks.test]
 description = "Run the Zig test suite"
 run = "zig build test"
