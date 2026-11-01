@@ -27,7 +27,7 @@ require the upstream `once` program.
 
 | Command | Purpose |
 | --- | --- |
-| `ino once list` (`ls`) | List apps in the selected namespace and their running state. |
+| `ino once list` (`ls`) | List apps in the selected namespace and their running state; prints a message when the namespace has no apps. |
 | `ino once deploy <image> [flags]` | Deploy an image through the Once proxy and storage conventions. |
 | `ino once start <host>` / `stop <host>` | Start or stop an existing app without replacing its container or volume. |
 | `ino once exec <host> <command> [args…]` | Execute in an app container; terminal sessions use a TTY, while piped sessions keep stdout/stderr separate. The command's exit status is returned by Ino. |

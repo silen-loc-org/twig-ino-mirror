@@ -11,6 +11,10 @@ const Namespace = ns.Namespace;
 const Application = ns.Application;
 
 pub fn list(namespace: *Namespace) void {
+    if (namespace.applications.items.len == 0) {
+        util.printOut("No applications installed in namespace {s}\n", .{namespace.name});
+        return;
+    }
     for (namespace.applications.items) |app| {
         const status: []const u8 = if (app.running) "running" else "stopped";
         util.printOut("{s} ({s})\n", .{ app.settings.host, status });
