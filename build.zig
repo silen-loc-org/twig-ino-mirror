@@ -42,4 +42,15 @@ pub fn build(b: *std.Build) void {
     const run_tests = b.addRunArtifact(tests);
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&run_tests.step);
+
+    // End-to-end CLI checks; the test harness needs the built binary's path.
+    const cli_test_exe = b.addExecutable(.{
+        .name = "ino-cli-test",
+        .root_source_file = b.path("src-zig/cli_test.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+    });
+    const run_cli_test = b.addRunArtifact(cli_test_exe);
+    run_cli_test.addArtifactArg(exe);
+    test_step.dependOn(&run_cli_test.step);
 }

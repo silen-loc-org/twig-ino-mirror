@@ -24,6 +24,12 @@ pub fn resetError() void {
     requested_exit_code = null;
 }
 
+/// Print command output to stdout. Use this for help, versions, and operation
+/// results so they can be piped or captured; diagnostics stay on stderr.
+pub fn printOut(comptime fmt: []const u8, args: anytype) void {
+    std.io.getStdOut().writer().print(fmt, args) catch {};
+}
+
 pub const RunResult = struct {
     stdout: []u8,
     stderr: []u8,

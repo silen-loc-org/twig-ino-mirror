@@ -311,16 +311,16 @@ pub fn runRelease(
             .create => |create| try createApp(allocator, deployment_target, key, image, create.env),
         }
         const outcome = if (action == .update) "deployed" else "created";
-        std.debug.print("bumped {s} to {s}; released {s}; {s} {s}\n", .{
+        util.printOut("bumped {s} to {s}; released {s}; {s} {s}\n", .{
             project.manifestPath(), new_version, image, outcome, deployment_target.host,
         });
         return;
     }
 
     if (docker_image) |image| {
-        std.debug.print("bumped {s} to {s}; released {s}:{s}\n", .{ project.manifestPath(), new_version, image, new_version });
+        util.printOut("bumped {s} to {s}; released {s}:{s}\n", .{ project.manifestPath(), new_version, image, new_version });
     } else {
-        std.debug.print("bumped {s} to {s}; skipped Docker build (no Dockerfile found)\n", .{ project.manifestPath(), new_version });
+        util.printOut("bumped {s} to {s}; skipped Docker build (no Dockerfile found)\n", .{ project.manifestPath(), new_version });
     }
 }
 

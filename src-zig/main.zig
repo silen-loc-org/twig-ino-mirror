@@ -32,12 +32,12 @@ fn run(allocator: std.mem.Allocator) !void {
     const command = args.items[0];
     if (util.eql(command, "--help") or util.eql(command, "-h")) return printUsage();
     if (util.eql(command, "--version") or util.eql(command, "-V")) {
-        std.debug.print("ino {s}\n", .{build_options.version});
+        util.printOut("ino {s}\n", .{build_options.version});
         return;
     }
     if (util.eql(command, "new")) return newCommand(allocator);
     if (util.eql(command, "skill")) {
-        std.debug.print("{s}", .{skill_text});
+        util.printOut("{s}", .{skill_text});
         return;
     }
     if (util.eql(command, "exec")) return execCommand(allocator, args.items[1..]);
@@ -51,10 +51,10 @@ fn run(allocator: std.mem.Allocator) !void {
 
 fn newCommand(allocator: std.mem.Allocator) !void {
     const info = try git.info(allocator);
-    std.debug.print("semver: {d}.{d}.{d}\n", .{ info.semver.major, info.semver.minor, info.semver.patch });
-    std.debug.print("autoincrement: {d}\n", .{info.autoincrement});
-    std.debug.print("commit date: {s}\n", .{info.commit_date});
-    std.debug.print("commit hash: {s}\n", .{info.commit_hash});
+    util.printOut("semver: {d}.{d}.{d}\n", .{ info.semver.major, info.semver.minor, info.semver.patch });
+    util.printOut("autoincrement: {d}\n", .{info.autoincrement});
+    util.printOut("commit date: {s}\n", .{info.commit_date});
+    util.printOut("commit hash: {s}\n", .{info.commit_hash});
 }
 
 fn execCommand(allocator: std.mem.Allocator, arguments: []const []const u8) !void {
@@ -84,7 +84,7 @@ fn execCommand(allocator: std.mem.Allocator, arguments: []const []const u8) !voi
 }
 
 fn printUsage() void {
-    std.debug.print(
+    util.printOut(
         \\Ino {s}
         \\
         \\Usage: ino [COMMAND]

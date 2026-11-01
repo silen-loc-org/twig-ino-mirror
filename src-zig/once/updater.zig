@@ -8,7 +8,7 @@ pub fn run(allocator: std.mem.Allocator) !void {
             return util.fail("starting self-update script `{s}`: {s}", .{ script, @errorName(err) });
         };
         if (code != 0) return util.failExit(code, "self-update script exited with status {d}", .{code});
-        std.debug.print("Ino updated\n", .{});
+        util.printOut("Ino updated\n", .{});
         return;
     }
 
@@ -27,5 +27,5 @@ pub fn run(allocator: std.mem.Allocator) !void {
     std.fs.copyFileAbsolute(built, executable, .{}) catch |err| {
         return util.fail("replacing the Ino executable: {s}", .{@errorName(err)});
     };
-    std.debug.print("Ino updated\n", .{});
+    util.printOut("Ino updated\n", .{});
 }

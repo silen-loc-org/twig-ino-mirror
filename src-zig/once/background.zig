@@ -25,7 +25,7 @@ fn install(allocator: std.mem.Allocator, namespace_name: []const u8, args: []con
     const service_name = try std.fmt.allocPrint(allocator, "ino-{s}-background", .{namespace_name});
     const systemd_path = try std.fmt.allocPrint(allocator, "/etc/systemd/system/{s}.service", .{service_name});
     if (std.fs.accessAbsolute(systemd_path, .{})) |_| {
-        std.debug.print("Ino background service is already installed\n", .{});
+        util.printOut("Ino background service is already installed\n", .{});
         return;
     } else |_| {}
     const upstream_path = try std.fmt.allocPrint(allocator, "/etc/systemd/system/{s}.service", .{upstream});
@@ -63,7 +63,7 @@ fn install(allocator: std.mem.Allocator, namespace_name: []const u8, args: []con
         return util.fail("starting service manager `systemctl`: {s}", .{@errorName(err)});
     };
     if (enabled.code != 0) return util.fail("running service manager `systemctl`: {s}", .{util.trim(enabled.stderr)});
-    std.debug.print("Installed and started Ino background service\n", .{});
+    util.printOut("Installed and started Ino background service\n", .{});
 }
 
 fn uninstall(namespace_name: []const u8) !void {
@@ -72,13 +72,13 @@ fn uninstall(namespace_name: []const u8) !void {
     const service_name = try std.fmt.allocPrint(allocator, "ino-{s}-background", .{namespace_name});
     const path = try std.fmt.allocPrint(allocator, "/etc/systemd/system/{s}.service", .{service_name});
     if (std.fs.accessAbsolute(path, .{})) |_| {} else |_| {
-        std.debug.print("Ino background service is not installed\n", .{});
+        util.printOut("Ino background service is not installed\n", .{});
         return;
     }
     _ = util.run(allocator, &.{ "systemctl", "disable", "--now", try std.fmt.allocPrint(allocator, "{s}.service", .{service_name}) }) catch {};
     std.fs.deleteFileAbsolute(path) catch {};
     _ = util.run(allocator, &.{ "systemctl", "daemon-reload" }) catch {};
-    std.debug.print("Uninstalled Ino background service\n", .{});
+    util.printOut("Uninstalled Ino background service\n", .{});
 }
 
 fn runForeground(allocator: std.mem.Allocator, namespace_name: []const u8, args: []const []const u8) !void {

@@ -44,20 +44,20 @@ fn readApiKey(allocator: std.mem.Allocator) ![]const u8 {
 
 fn readEnvironment(allocator: std.mem.Allocator) !std.StringHashMap([]const u8) {
     var env = std.StringHashMap([]const u8).init(allocator);
-    std.debug.print("App environment variables as KEY=VALUE, one per line. Enter a blank line to finish.\n", .{});
+    util.printOut("App environment variables as KEY=VALUE, one per line. Enter a blank line to finish.\n", .{});
     while (true) {
         const line = try prompt(allocator, "env> ");
         if (line.len == 0) return env;
         if (util.splitOnce(line, "=")) |pair| {
             if (pair[0].len > 0) try env.put(util.trim(pair[0]), util.trim(pair[1]));
         } else {
-            std.debug.print("expected KEY=VALUE\n", .{});
+            util.printOut("expected KEY=VALUE\n", .{});
         }
     }
 }
 
 fn prompt(allocator: std.mem.Allocator, text: []const u8) ![]const u8 {
-    std.debug.print("{s}", .{text});
+    util.printOut("{s}", .{text});
     const stdin = std.io.getStdIn();
     const line = stdin.reader().readUntilDelimiterOrEofAlloc(allocator, '\n', 64 * 1024) catch {
         return util.fail("reading input", .{});
@@ -74,7 +74,7 @@ fn promptSecret(allocator: std.mem.Allocator, text: []const u8) ![]const u8 {
     };
     if (hidden) {
         _ = util.runInherit(allocator, &.{ "stty", "echo" }) catch 0;
-        std.debug.print("\n", .{});
+        util.printOut("\n", .{});
     }
     return answer;
 }

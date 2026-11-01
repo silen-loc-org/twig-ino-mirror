@@ -33,7 +33,7 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !void {
     const command = command_args.items[0];
     if (util.eql(command, "--help") or util.eql(command, "-h")) return printHelp();
     if (util.eql(command, "version")) {
-        std.debug.print("ino {s} (Once compatibility v0.3.4)\n", .{build_options.version});
+        util.printOut("ino {s} (Once compatibility v0.3.4)\n", .{build_options.version});
         return;
     }
     if (util.eql(command, "self-update")) return updater.run(allocator);
@@ -231,7 +231,7 @@ pub fn parseSettings(allocator: std.mem.Allocator, args: []const []const u8) !se
 }
 
 fn printHelp() void {
-    std.debug.print(
+    util.printOut(
         \\Usage: ino once [OPTIONS] <COMMAND>
         \\
         \\Options:

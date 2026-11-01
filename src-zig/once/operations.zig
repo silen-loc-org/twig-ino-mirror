@@ -13,7 +13,7 @@ const Application = ns.Application;
 pub fn list(namespace: *Namespace) void {
     for (namespace.applications.items) |app| {
         const status: []const u8 = if (app.running) "running" else "stopped";
-        std.debug.print("{s} ({s})\n", .{ app.settings.host, status });
+        util.printOut("{s} ({s})\n", .{ app.settings.host, status });
     }
 }
 
@@ -43,13 +43,13 @@ pub const Summary = struct {
 pub fn start(allocator: std.mem.Allocator, namespace: *Namespace, host: []const u8, print_result: bool) !void {
     const app = try namespace.findHost(host);
     try docker.start(allocator, app.container_id);
-    if (print_result) std.debug.print("Started {s}\n", .{host});
+    if (print_result) util.printOut("Started {s}\n", .{host});
 }
 
 pub fn stop(allocator: std.mem.Allocator, namespace: *Namespace, host: []const u8, print_result: bool) !void {
     const app = try namespace.findHost(host);
     try docker.stop(allocator, app.container_id);
-    if (print_result) std.debug.print("Stopped {s}\n", .{host});
+    if (print_result) util.printOut("Stopped {s}\n", .{host});
 }
 
 pub fn restart(allocator: std.mem.Allocator, namespace: *Namespace, host: []const u8) !void {
@@ -67,7 +67,7 @@ pub fn backup(allocator: std.mem.Allocator, namespace: *Namespace, host: []const
         proxy.saveState(allocator, namespace, state) catch {};
     } else |_| {}
     _ = try result;
-    std.debug.print("Backed up {s} to {s}\n", .{ host, filename });
+    util.printOut("Backed up {s} to {s}\n", .{ host, filename });
 }
 
 pub fn restore(allocator: std.mem.Allocator, namespace: *Namespace, filename: []const u8) !void {
@@ -192,7 +192,7 @@ pub fn remove(allocator: std.mem.Allocator, namespace: *Namespace, host: []const
         }
     }
     try namespace.refresh(allocator);
-    if (print_result) std.debug.print("Removed {s}\n", .{host});
+    if (print_result) util.printOut("Removed {s}\n", .{host});
 }
 
 pub fn teardown(allocator: std.mem.Allocator, namespace: *Namespace, remove_data: bool) !void {
@@ -222,7 +222,7 @@ pub fn teardown(allocator: std.mem.Allocator, namespace: *Namespace, remove_data
     try docker.removeNetwork(allocator, namespace.name);
     namespace.applications.clearRetainingCapacity();
     namespace.proxy_settings = null;
-    std.debug.print("Teardown complete\n", .{});
+    util.printOut("Teardown complete\n", .{});
 }
 
 pub fn exec(allocator: std.mem.Allocator, namespace: *Namespace, host: []const u8, arguments: []const []const u8) !void {
@@ -488,7 +488,7 @@ fn deployWithVolume(
         }
     }
     try namespace.refresh(allocator);
-    if (action) |text| std.debug.print("{s} {s}\n", .{ text, host });
+    if (action) |text| util.printOut("{s} {s}\n", .{ text, host });
 }
 
 fn deployStart(allocator: std.mem.Allocator, namespace: *Namespace, app: *const Application) !void {
