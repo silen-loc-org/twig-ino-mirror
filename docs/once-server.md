@@ -117,7 +117,7 @@ With neither deployment label, existing release behavior is unchanged. A
 partial label pair or missing key fails before release side effects. The server
 URL must be HTTPS, except loopback HTTP for local tests.
 
-To create a new app, run `ino once remote create` from the Rust project. It reads
+To create a new app, run `ino once remote create` from the project root. It reads
 the deployment labels from the Dockerfile, then asks interactively for:
 
 - the Ino server API key, unless `INO_API_KEY` is already set (input is hidden);
@@ -134,8 +134,8 @@ Release checks the server before it builds anything. A missing app stops the
 release and points to `ino once remote create`; `create` stops if the app
 already exists and points to `ino`.
 
-Deployment currently supports Rust projects only, because versions are read from
-`Cargo.toml`.
+Deployment supports Rust projects that version `Cargo.toml` and Zig projects
+that version `build.zig.zon`. If both manifests exist, `build.zig.zon` wins.
 
 If replacing the server itself interrupts the release client's request, Ino
 confirms the result by polling the authenticated app list until the target host
