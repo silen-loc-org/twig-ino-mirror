@@ -18,6 +18,10 @@ Ino determines multiple versions simultaneously:
 
 ### Commands
 
+#### Install
+Run `mise run install` to build the Zig binary and install it to
+`$INO_PREFIX/bin` (default: `~/.local/bin`).
+
 #### Release
 Run `ino` (or `ino auto`) to automatically bump the package version based on the
 latest conventional commit, build and push the Docker image if a `Dockerfile`
