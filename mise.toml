@@ -1,16 +1,18 @@
-
-
 [tools]
-rust = { version = "latest", components = ["clippy", "rustfmt"] }
+zig = "0.14.1"
 
-[tasks.install]
-run = "cargo install --path ."
+[tasks.build]
+description = "Build the Zig binary"
+run = "zig build -Doptimize=ReleaseSafe"
+
+[tasks.test]
+description = "Run the Zig test suite"
+run = "zig build test"
 
 [tasks.verify]
-description = "Run formatting, Clippy, all tests, and documentation checks"
+description = "Run formatting, tests, and a release build"
 run = [
-  "cargo fmt --all -- --check",
-  "cargo clippy --all-targets --all-features",
-  "cargo test --all-targets --all-features",
-  "cargo doc --all-features --no-deps",
+  "zig fmt --check build.zig src-zig",
+  "zig build test",
+  "zig build -Doptimize=ReleaseSafe",
 ]

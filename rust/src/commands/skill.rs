@@ -30,6 +30,7 @@ mod tests {
         for requirement in [
             "Cargo.toml",
             "Cargo.lock",
+            "build.zig.zon",
             "Git working tree",
             "not guess",
             "INO_API_KEY",

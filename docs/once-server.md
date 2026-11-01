@@ -1,7 +1,7 @@
 # Ino VPS server
 
-The VPS server is an Actix Web process running inside a Once-managed app. It
-uses the existing Once namespace, Docker Engine, network, persistent volume,
+The VPS server is a Zig HTTP process running inside a Once-managed app. It uses
+the existing Once namespace, the local Docker CLI, network, persistent volume,
 and Kamal proxy; it does not expose the Docker API to remote clients.
 
 ## Bootstrap

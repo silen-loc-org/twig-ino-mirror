@@ -1,1 +1,7 @@
 /target
+/rust/target
+/.zig-cache
+/zig-out
+/ino-docker-config
+/ino-backup-*
+/ino-restore-*

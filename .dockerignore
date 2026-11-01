@@ -2,5 +2,7 @@
 .env
 .env.*
 target
+rust
+.zig-cache
+zig-out
 docs
-tests

@@ -2,7 +2,7 @@ use std::{collections::HashMap, error::Error, fs, net::IpAddr, process::Command,
 
 use crate::error::ContextError;
 
-use super::new::{self, Bump};
+use super::new::{self, Bump, ProjectKind};
 use serde::Deserialize;
 
 #[derive(Debug, Clone)]
@@ -87,6 +87,7 @@ pub fn run_release(requested_bump: Bump, action: &DeployAction) -> Result<(), Bo
         Bump::Auto => auto_bump()?,
         explicit => explicit,
     };
+    let project = ProjectKind::detect()?;
     let old_version = new::current_version()?;
     let mut version = old_version;
     version.bump(bump);
@@ -120,9 +121,11 @@ pub fn run_release(requested_bump: Bump, action: &DeployAction) -> Result<(), Bo
 
     // Bump both package version records before building. Cargo.lock is kept in
     // the working tree for the locked image build but intentionally excluded
-    // from the release commit.
-    update_manifest_version(&version)?;
-    update_lockfile_package_version(&version)?;
+    // from the release commit. Zig keeps its version only in build.zig.zon.
+    update_manifest_version(project, &version)?;
+    if project == ProjectKind::Rust {
+        update_lockfile_package_version(&version)?;
+    }
     if let Some(image) = &docker_image {
         run_command(
             "docker",
@@ -139,18 +142,8 @@ pub fn run_release(requested_bump: Bump, action: &DeployAction) -> Result<(), Bo
             ],
         )?;
     }
-    run_command("git", &["add", "-A", "--", ".", ":(exclude)Cargo.lock"])?;
-    run_command(
-        "git",
-        &[
-            "commit",
-            "-m",
-            &format!("chore: release {version}"),
-            "--",
-            ".",
-            ":(exclude)Cargo.lock",
-        ],
-    )?;
+    stage_release_files(project)?;
+    commit_release(project, &version)?;
     run_command("git", &["push"])?;
 
     if let (Some(deployment), Some(remote)) = (&deployment, &docker_image) {
@@ -166,18 +159,41 @@ pub fn run_release(requested_bump: Bump, action: &DeployAction) -> Result<(), Bo
             DeployAction::Create { .. } => "created",
         };
         println!(
-            "bumped Cargo.toml to {version}; released {image}; {outcome} {}",
+            "bumped {} to {version}; released {image}; {outcome} {}",
+            project.manifest_path(),
             deployment.target.host
         );
         return Ok(());
     }
 
     if let Some(image) = docker_image {
-        println!("bumped Cargo.toml to {version}; released {image}:{version}");
+        println!(
+            "bumped {} to {version}; released {image}:{version}",
+            project.manifest_path()
+        );
     } else {
-        println!("bumped Cargo.toml to {version}; skipped Docker build (no Dockerfile found)");
+        println!(
+            "bumped {} to {version}; skipped Docker build (no Dockerfile found)",
+            project.manifest_path()
+        );
     }
     Ok(())
+}
+
+fn stage_release_files(project: ProjectKind) -> Result<(), Box<dyn Error>> {
+    match project {
+        ProjectKind::Rust => run_command("git", &["add", "-A", "--", ".", ":(exclude)Cargo.lock"]),
+        ProjectKind::Zig => run_command("git", &["add", "-A"]),
+    }
+}
+
+fn commit_release(project: ProjectKind, version: &str) -> Result<(), Box<dyn Error>> {
+    let message = format!("chore: release {version}");
+    let mut arguments = vec!["commit", "-m", message.as_str()];
+    if project == ProjectKind::Rust {
+        arguments.extend(["--", ".", ":(exclude)Cargo.lock"]);
+    }
+    run_command("git", &arguments)
 }
 
 pub fn parse_image_metadata(dockerfile: &str) -> Result<ImageMetadata, Box<dyn Error>> {
@@ -538,7 +554,14 @@ fn infer_bump(message: &str) -> Bump {
     }
 }
 
-fn update_manifest_version(version: &str) -> Result<(), Box<dyn Error>> {
+fn update_manifest_version(project: ProjectKind, version: &str) -> Result<(), Box<dyn Error>> {
+    match project {
+        ProjectKind::Rust => update_cargo_manifest_version(version),
+        ProjectKind::Zig => update_zig_manifest_version(version),
+    }
+}
+
+fn update_cargo_manifest_version(version: &str) -> Result<(), Box<dyn Error>> {
     let path = std::path::Path::new("Cargo.toml");
     let manifest = fs::read_to_string(path).map_err(|error| {
         ContextError::new(
@@ -574,7 +597,58 @@ fn update_manifest_version(version: &str) -> Result<(), Box<dyn Error>> {
     if manifest.ends_with('\n') {
         contents.push('\n');
     }
-    let temporary_path = path.with_extension("toml.tmp");
+    write_manifest(path, "toml.tmp", &contents)
+}
+
+fn update_zig_manifest_version(version: &str) -> Result<(), Box<dyn Error>> {
+    let path = std::path::Path::new("build.zig.zon");
+    let manifest = fs::read_to_string(path).map_err(|error| {
+        ContextError::new(
+            format!("reading project manifest `{}` for release", path.display()),
+            error,
+        )
+    })?;
+    let updated = zig_manifest_with_version(&manifest, version)?;
+    write_manifest(path, "zon.tmp", &updated)
+}
+
+fn zig_manifest_with_version(manifest: &str, version: &str) -> Result<String, Box<dyn Error>> {
+    let mut updated = false;
+    let mut lines = Vec::new();
+
+    for line in manifest.lines() {
+        let trimmed = line.trim_start();
+        let is_version = trimmed
+            .strip_prefix(".version")
+            .map(str::trim_start)
+            .is_some_and(|value| value.starts_with('='));
+        if is_version && !updated {
+            let indentation = &line[..line.len() - trimmed.len()];
+            let comma = if trimmed.ends_with(',') { "," } else { "" };
+            lines.push(format!("{indentation}.version = \"{version}\"{comma}"));
+            updated = true;
+        } else {
+            lines.push(line.to_owned());
+        }
+    }
+
+    if !updated {
+        return Err("build.zig.zon has no .version".into());
+    }
+
+    let mut contents = lines.join("\n");
+    if manifest.ends_with('\n') {
+        contents.push('\n');
+    }
+    Ok(contents)
+}
+
+fn write_manifest(
+    path: &std::path::Path,
+    temporary_extension: &str,
+    contents: &str,
+) -> Result<(), Box<dyn Error>> {
+    let temporary_path = path.with_extension(temporary_extension);
     fs::write(&temporary_path, contents).map_err(|error| {
         ContextError::new(
             format!(
@@ -742,7 +816,7 @@ mod tests {
     use super::{
         Bump, DeployAction, DeploymentTarget, check_app_presence, create_app, infer_bump,
         lockfile_with_package_version, manifest_package_name, parse_image_metadata, run_command,
-        update_deployment,
+        update_deployment, zig_manifest_with_version,
     };
 
     #[cfg(unix)]
@@ -811,6 +885,40 @@ mod tests {
             .unwrap(),
             "sample-app"
         );
+    }
+
+    #[test]
+    fn zig_release_updates_only_the_version_field() {
+        let manifest = concat!(
+            ".{\n",
+            "    .name = .sample_app,\n",
+            "    .version = \"0.4.2\",\n",
+            "    .minimum_zig_version = \"0.14.0\",\n",
+            "    .dependencies = .{},\n",
+            "    .paths = .{\".\"},\n",
+            "}\n"
+        );
+        let updated = zig_manifest_with_version(manifest, "0.5.0").unwrap();
+
+        assert_eq!(
+            updated,
+            concat!(
+                ".{\n",
+                "    .name = .sample_app,\n",
+                "    .version = \"0.5.0\",\n",
+                "    .minimum_zig_version = \"0.14.0\",\n",
+                "    .dependencies = .{},\n",
+                "    .paths = .{\".\"},\n",
+                "}\n"
+            )
+        );
+    }
+
+    #[test]
+    fn zig_release_rejects_a_manifest_without_a_version() {
+        let manifest = ".{\n    .name = .sample_app,\n}\n";
+        let error = zig_manifest_with_version(manifest, "0.5.0").unwrap_err();
+        assert!(error.to_string().contains("build.zig.zon has no .version"));
     }
 
     #[test]
