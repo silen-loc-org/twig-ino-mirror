@@ -3,7 +3,7 @@
 - Goddess that rescued Odysseus from drowning, before he stranded on the Island of the Phaeacians, Scheria.
 - Tool to create version names, tags and numbers
 
-The active implementation is written in Zig and lives in `src-zig/`. The original Rust implementation is preserved under `rust/` for reference and is no longer built by the root `Dockerfile`.
+The implementation is written in Zig and lives in `src-zig/`.
 
 ### Why another one?
 
