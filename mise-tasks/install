@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-#MISE description="Build, install, and verify ino on PATH (overwrites cargo-installed ino; INO_PREFIX overrides the prefix)"
+#MISE description="Build, install, and verify ino on PATH (removes the cargo-installed ino; INO_PREFIX overrides the prefix)"
 
 # Build once, then make sure the `ino` people actually run is that fresh build:
-#   1. Overwrite the `ino` installed by `cargo install` when one exists, since
-#      ~/.cargo/bin usually precedes ~/.local/bin on PATH and would otherwise
-#      keep returning the old cargo build.
-#   2. Otherwise install to $INO_PREFIX/bin (default ~/.local/bin).
-#   3. Check that `ino` on PATH resolves to the installed file and reports the
-#      version from build.zig.zon, so a stale or shadowed binary fails the task
-#      instead of silently staying on PATH.
-# Set INO_PREFIX to force a different prefix (the check then requires its bin
-# directory to be on PATH).
+#   1. Remove any `ino` installed by `cargo install`, including the cargo
+#      metadata. Ino is not a cargo tool anymore, and ~/.cargo/bin usually
+#      precedes ~/.local/bin on PATH, so leaving it there would keep returning
+#      the old build.
+#   2. Install to $INO_PREFIX/bin (default ~/.local/bin).
+#   3. Check that `ino` on PATH reports the version from build.zig.zon and that
+#      no other regular-file copy on PATH is stale, so a shadowed binary fails
+#      the task instead of silently staying on PATH.
+# Set INO_PREFIX to force a different prefix (its bin directory must be on
+# PATH). Pointing INO_PREFIX at the cargo bin directory is rejected.
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
@@ -30,46 +31,59 @@ zig build -Doptimize=ReleaseSafe
 built="$root/zig-out/bin/ino"
 [[ -x "$built" ]] || fail "build did not produce $built"
 
-cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+cargo_bin="$cargo_home/bin"
 if [[ -n "${INO_PREFIX:-}" ]]; then
   install_dir="$INO_PREFIX/bin"
-elif [[ -e "$cargo_bin/ino" ]]; then
-  install_dir="$cargo_bin"
 else
   install_dir="$HOME/.local/bin"
 fi
-
 install -d "$install_dir"
-install -m 755 "$built" "$install_dir/ino"
-echo "Installed ino $manifest_version to $install_dir/ino"
-installed="$(cd "$install_dir" && pwd -P)/ino"
+install_dir="$(cd "$install_dir" && pwd -P)"
+cargo_bin_real="$(cd "$cargo_bin" 2>/dev/null && pwd -P || printf '%s' "$cargo_bin")"
+[[ "$install_dir" != "$cargo_bin_real" ]] || fail "refusing to install into the cargo bin directory ($cargo_bin_real); choose another INO_PREFIX"
 
-# Refresh the other conventional user-level copies. Otherwise an older binary
-# at another PATH entry (commonly ~/.local/bin/ino) keeps answering with old
-# behavior even though the task verified the first `ino` on PATH.
-if [[ -z "${INO_PREFIX:-}" ]]; then
-  for other in "$cargo_bin/ino" "$HOME/.local/bin/ino"; do
-    [[ -f "$other" ]] || continue
-    [[ "$other" -ef "$installed" ]] && continue
-    if [[ -w "$other" ]]; then
-      install -m 755 "$built" "$other"
-      echo "Updated other ino copy at $other"
-    else
-      echo "install: warning: $other is stale and not writable; remove it or put $install_dir first on PATH" >&2
-    fi
-  done
+# Remove the old cargo installation instead of replacing it: nothing should
+# resolve to a cargo-managed ino, and cargo should no longer track one.
+cargo_installed=false
+if [[ -e "$cargo_bin/ino" || -L "$cargo_bin/ino" ]]; then
+  cargo_installed=true
+elif [[ -f "$cargo_home/.crates2.json" ]] && grep -q '"ino ' "$cargo_home/.crates2.json"; then
+  cargo_installed=true
+elif [[ -f "$cargo_home/.crates.toml" ]] && grep -q '"ino ' "$cargo_home/.crates.toml"; then
+  cargo_installed=true
+fi
+if $cargo_installed; then
+  if command -v cargo >/dev/null 2>&1; then
+    # cargo refuses to uninstall when its recorded binary is already missing;
+    # restore a placeholder so it can remove both the binary and its metadata.
+    [[ -e "$cargo_bin/ino" ]] || install -m 755 "$built" "$cargo_bin/ino"
+    cargo uninstall ino >/dev/null 2>&1 || true
+  fi
+  rm -f "$cargo_bin/ino"
+  echo "Removed cargo-installed ino at $cargo_bin/ino"
 fi
 
-# Check the result: PATH must resolve to this build (or a byte-identical copy
-# refreshed above), not to a stale binary shadowing it.
+install -m 755 "$built" "$install_dir/ino"
+installed="$install_dir/ino"
+echo "Installed ino $manifest_version to $installed"
+
+# Check the result: every regular-file `ino` on PATH must be this build, and
+# the one PATH resolves to must report the right version. Symlinks (such as a
+# mise shim) are allowed because they delegate to the resolved binary.
 resolved="$(command -v ino || true)"
 [[ -n "$resolved" ]] || fail "$install_dir is not on PATH; add it (e.g. export PATH=\"$install_dir:\$PATH\") and rerun"
-resolved="$(cd "$(dirname "$resolved")" && pwd -P)/$(basename "$resolved")"
-[[ "$resolved" == "$installed" ]] || cmp -s "$resolved" "$installed" || fail "ino resolves to $resolved, not $installed; remove the stale binary or put $install_dir first in PATH"
+
+while IFS= read -r dir; do
+  [[ -n "$dir" ]] || continue
+  candidate="$dir/ino"
+  [[ -f "$candidate" && ! -L "$candidate" ]] || continue
+  cmp -s "$candidate" "$installed" || fail "$candidate is a stale ino; remove it or put $install_dir first in PATH"
+done < <(printf '%s\n' "$PATH" | tr ':' '\n')
 
 if ! reported="$("$resolved" --version 2>&1)"; then
   fail "$resolved --version failed: $reported"
 fi
-[[ "$reported" == "ino $manifest_version" ]] || fail "$installed reports '$reported', expected 'ino $manifest_version'"
+[[ "$reported" == "ino $manifest_version" ]] || fail "$resolved reports '$reported', expected 'ino $manifest_version'"
 
 echo "Verified: $resolved reports $reported"
