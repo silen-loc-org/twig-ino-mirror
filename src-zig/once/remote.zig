@@ -11,10 +11,6 @@ pub fn create(allocator: std.mem.Allocator) !void {
     const target = metadata.deployment orelse
         return util.fail("Dockerfile must declare ino.deploy.server and ino.deploy.host labels for a remote app", .{});
     const api_key = try readApiKey(allocator);
-    const hosts = try release.deployedHosts(allocator, target, api_key);
-    if (containsHost(hosts, target.host)) {
-        return util.fail("app {s} already exists on {s}; release with `ino` to update it", .{ target.host, target.server });
-    }
     if (!hostResolves(target.host)) {
         const answer = try prompt(allocator, try std.fmt.allocPrint(
             allocator,
@@ -81,14 +77,6 @@ fn promptSecret(allocator: std.mem.Allocator, text: []const u8) ![]const u8 {
 
 fn isYes(answer: []const u8) bool {
     return util.eql(answer, "y") or util.eql(answer, "yes") or util.eql(answer, "Y") or util.eql(answer, "YES");
-}
-
-fn containsHost(hosts: []const u8, host: []const u8) bool {
-    var lines = std.mem.splitScalar(u8, hosts, '\n');
-    while (lines.next()) |line| {
-        if (util.eql(line, host)) return true;
-    }
-    return false;
 }
 
 fn hostResolves(host: []const u8) bool {
