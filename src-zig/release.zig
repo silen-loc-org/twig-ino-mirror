@@ -51,7 +51,7 @@ pub fn parseImageMetadata(allocator: std.mem.Allocator, dockerfile: []const u8) 
                 const key = pair[0];
                 const value = std.mem.trim(u8, pair[1], "\"'");
                 if (util.eql(key, "remote") or util.eql(key, "ino.deploy.server") or util.eql(key, "ino.deploy.host")) {
-                    try labels.put(key, value);
+                    try labels.put(try allocator.dupe(u8, key), try allocator.dupe(u8, value));
                 }
             }
         }
