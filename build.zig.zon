@@ -1,6 +1,6 @@
 .{
     .name = .ino,
-    .version = "0.5.17",
+    .version = "0.5.18",
     .fingerprint = 0x9e34135dbc971d09,
     .minimum_zig_version = "0.14.1",
     .dependencies = .{},
@@ -11,4 +11,5 @@
         "skills",
     },
 }
+
 
