@@ -275,14 +275,14 @@ pub fn runRelease(
     if (target == null and action == .create) {
         return util.fail("creating a remote app requires ino.deploy.server and ino.deploy.host labels in the Dockerfile", .{});
     }
-    if (target) |deployment_target| {
+    const deployment_key: ?[]const u8 = if (target) |_| blk: {
         const key = switch (action) {
             .update => util.env("INO_API_KEY") orelse return util.fail("INO_API_KEY must be set for an opted-in deployment", .{}),
             .create => |create| create.api_key,
         };
         if (key.len == 0) return util.fail("INO_API_KEY must be set for an opted-in deployment", .{});
-        try checkAppPresence(allocator, deployment_target, key, action);
-    }
+        break :blk key;
+    } else null;
 
     try version.updateManifest(allocator, project, new_version);
     if (project == .rust) try updateLockfilePackageVersion(allocator, new_version);
@@ -301,11 +301,9 @@ pub fn runRelease(
     try git.push(allocator);
 
     if (target) |deployment_target| {
+        const key = deployment_key.?;
+        try checkAppPresence(allocator, deployment_target, key, action);
         const image = try std.fmt.allocPrint(allocator, "{s}:{s}", .{ docker_image.?, new_version });
-        const key = switch (action) {
-            .update => util.env("INO_API_KEY").?,
-            .create => |create| create.api_key,
-        };
         switch (action) {
             .update => try updateDeployment(allocator, deployment_target, key, image),
             .create => |create| try createApp(allocator, deployment_target, key, image, create.env),

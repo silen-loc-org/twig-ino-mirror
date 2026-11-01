@@ -125,14 +125,16 @@ the deployment labels from the Dockerfile, then asks interactively for:
 
 It warns if the host does not resolve yet and asks for confirmation. It then runs
 the normal release (version bump, image build and push, Git commit and push) and
-asks the server to create the app with `POST /api/v1/apps`. The app is created
-from the image it just pushed. Creation failures show the server's error code.
-If creation fails after the release was pushed, run `ino once remote create`
-again; it releases a new version and retries.
+asks the server to create the app with `POST /api/v1/apps`. Just before that
+request, it checks the server and stops if the app already exists. The app is
+created from the image it just pushed. Creation failures show the server's error
+code. If creation fails after the release was pushed, run `ino once remote
+create` again; it releases a new version and retries.
 
-Release checks the server before it builds anything. A missing app stops the
-release and points to `ino once remote create`; `create` stops if the app
-already exists and points to `ino`.
+Ino checks the server immediately before it deploys, after the image and Git
+release are published. A missing app stops the deployment and points to
+`ino once remote create`; `create` stops if the app already exists and points
+to `ino`.
 
 Deployment supports Rust projects that version `Cargo.toml` and Zig projects
 that version `build.zig.zon`. If both manifests exist, `build.zig.zon` wins.
