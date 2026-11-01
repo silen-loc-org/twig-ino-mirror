@@ -37,7 +37,7 @@ fn readApiKey(allocator: std.mem.Allocator) ![]const u8 {
     if (util.env("INO_API_KEY")) |key| {
         if (key.len > 0) return key;
     }
-    const key = try prompt(allocator, "Ino server API key: ");
+    const key = try promptSecret(allocator, "Ino server API key: ");
     if (key.len == 0) return util.fail("an Ino server API key is required", .{});
     return key;
 }
@@ -63,6 +63,20 @@ fn prompt(allocator: std.mem.Allocator, text: []const u8) ![]const u8 {
         return util.fail("reading input", .{});
     };
     return util.trim(line orelse "");
+}
+
+fn promptSecret(allocator: std.mem.Allocator, text: []const u8) ![]const u8 {
+    const hidden = util.isTerminal();
+    if (hidden) _ = util.runInherit(allocator, &.{ "stty", "-echo" }) catch 0;
+    const answer = prompt(allocator, text) catch |err| {
+        if (hidden) _ = util.runInherit(allocator, &.{ "stty", "echo" }) catch 0;
+        return err;
+    };
+    if (hidden) {
+        _ = util.runInherit(allocator, &.{ "stty", "echo" }) catch 0;
+        std.debug.print("\n", .{});
+    }
+    return answer;
 }
 
 fn isYes(answer: []const u8) bool {
