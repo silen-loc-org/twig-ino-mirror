@@ -68,3 +68,14 @@ pub fn extract(
     }
     return null;
 }
+
+test "round trips a tar entry" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var archive = std.ArrayList(u8).init(allocator);
+    try appendFile(&archive, "once-state.json", "{\"ok\":true}", 0o644);
+    try finish(&archive);
+    const extracted = (try extract(allocator, archive.items, "once-state.json")).?;
+    try std.testing.expectEqualStrings("{\"ok\":true}", extracted);
+}

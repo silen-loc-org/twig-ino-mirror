@@ -402,3 +402,24 @@ fn manifestPackageName(manifest: []const u8) ![]const u8 {
     }
     return util.fail("Cargo.toml has no [package].name", .{});
 }
+
+test "parses dockerfile image and deployment labels" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const metadata = try parseImageMetadata(
+        arena.allocator(),
+        "FROM scratch\nLABEL remote=\"owner/app\" \\\n      ino.deploy.server=\"https://ino.example.test\" \\\n      ino.deploy.host=\"app.example.test\"\n",
+    );
+    try std.testing.expectEqualStrings("owner/app", metadata.remote);
+    try std.testing.expectEqualStrings("https://ino.example.test", metadata.deployment.?.server);
+    try std.testing.expectEqualStrings("app.example.test", metadata.deployment.?.host);
+}
+
+test "rejects incomplete deployment labels" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(
+        error.Ino,
+        parseImageMetadata(arena.allocator(), "LABEL remote=owner/app ino.deploy.server=https://ino.example.test\n"),
+    );
+}

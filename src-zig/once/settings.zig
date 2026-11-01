@@ -164,3 +164,12 @@ test "derives registry hosts" {
     try std.testing.expectEqualStrings("localhost:5000", registryHost("localhost:5000/team/app"));
     try std.testing.expectEqualStrings("docker.io", registryHost("basecamp/writebook:latest"));
 }
+
+test "parses repeatable environment values" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const env = try parseEnvVars(arena.allocator(), &.{ "A=1", "B=x=y" });
+    try std.testing.expectEqualStrings("1", env.get("A").?);
+    try std.testing.expectEqualStrings("x=y", env.get("B").?);
+    try std.testing.expectError(error.Ino, parseEnvVars(arena.allocator(), &.{"missing-equals"}));
+}
