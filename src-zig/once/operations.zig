@@ -522,7 +522,7 @@ fn appContainerConfig(
         try labels.append(try std.fmt.allocPrint(allocator, "{s}=true", .{model.SERVER_LABEL}));
         try env.append(try std.fmt.allocPrint(allocator, "INO_API_KEY={s}", .{key}));
         try mounts.append(.{ .source = "/var/run/docker.sock", .target = "/var/run/docker.sock" });
-        command = &.{ "once", "--namespace", namespace.name, "server", "serve" };
+        command = try allocator.dupe([]const u8, &.{ "once", "--namespace", namespace.name, "server", "serve" });
     }
     return .{
         .image = settings.image,
