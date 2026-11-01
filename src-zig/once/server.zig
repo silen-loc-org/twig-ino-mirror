@@ -60,8 +60,11 @@ fn serve(allocator: std.mem.Allocator, namespace_name: []const u8) !void {
     var namespace = try ns.Namespace.restore(allocator, namespace_name);
     try namespace.setup(allocator);
     const server_app = namespace.findServer() orelse return util.fail("no configured Ino server app found in this namespace", .{});
+    const thread = std.Thread.spawn(.{}, api.serve, .{ std.heap.page_allocator, port, api_key, namespace_name }) catch |err| {
+        return util.fail("starting the Ino management server: {s}", .{@errorName(err)});
+    };
     try proxy.deploy(allocator, &namespace, server_app, server_app.container_id);
-    try api.serve(allocator, port, api_key, namespace_name);
+    thread.join();
 }
 
 pub fn validateHost(host: []const u8) !void {
