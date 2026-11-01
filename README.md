@@ -23,7 +23,9 @@ Run `mise run install` to build the Zig binary and install it over the `ino`
 that is already on your PATH. A binary previously installed with
 `cargo install` (`~/.cargo/bin/ino`) is overwritten, since `~/.cargo/bin`
 usually comes before `~/.local/bin`; otherwise it installs to `$INO_PREFIX/bin`
-(default: `~/.local/bin`). The task then verifies that `ino` resolves to the
+(default: `~/.local/bin`). It also refreshes the other conventional copy
+(`~/.cargo/bin/ino` and `~/.local/bin/ino`) so a stale binary there cannot keep
+answering with old behavior. The task then verifies that `ino` resolves to the
 freshly built file and reports the version from `build.zig.zon`, failing if a
 stale binary still shadows it. Set `INO_PREFIX` to force a different prefix
 (its `bin` directory must be on PATH for the check to pass).

@@ -42,14 +42,30 @@ fi
 install -d "$install_dir"
 install -m 755 "$built" "$install_dir/ino"
 echo "Installed ino $manifest_version to $install_dir/ino"
+installed="$(cd "$install_dir" && pwd -P)/ino"
 
-# Check the result: PATH must resolve to this binary, and it must be the build
-# just installed rather than a stale copy shadowing it.
+# Refresh the other conventional user-level copies. Otherwise an older binary
+# at another PATH entry (commonly ~/.local/bin/ino) keeps answering with old
+# behavior even though the task verified the first `ino` on PATH.
+if [[ -z "${INO_PREFIX:-}" ]]; then
+  for other in "$cargo_bin/ino" "$HOME/.local/bin/ino"; do
+    [[ -f "$other" ]] || continue
+    [[ "$other" -ef "$installed" ]] && continue
+    if [[ -w "$other" ]]; then
+      install -m 755 "$built" "$other"
+      echo "Updated other ino copy at $other"
+    else
+      echo "install: warning: $other is stale and not writable; remove it or put $install_dir first on PATH" >&2
+    fi
+  done
+fi
+
+# Check the result: PATH must resolve to this build (or a byte-identical copy
+# refreshed above), not to a stale binary shadowing it.
 resolved="$(command -v ino || true)"
 [[ -n "$resolved" ]] || fail "$install_dir is not on PATH; add it (e.g. export PATH=\"$install_dir:\$PATH\") and rerun"
 resolved="$(cd "$(dirname "$resolved")" && pwd -P)/$(basename "$resolved")"
-installed="$(cd "$install_dir" && pwd -P)/ino"
-[[ "$resolved" == "$installed" ]] || fail "ino resolves to $resolved, not $installed; remove the stale binary or put $install_dir first in PATH"
+[[ "$resolved" == "$installed" ]] || cmp -s "$resolved" "$installed" || fail "ino resolves to $resolved, not $installed; remove the stale binary or put $install_dir first in PATH"
 
 if ! reported="$("$resolved" --version 2>&1)"; then
   fail "$resolved --version failed: $reported"
