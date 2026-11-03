@@ -54,6 +54,50 @@ lockfile inside its disposable builder before compiling with `--locked`, so a
 fresh checkout can build even before that local lockfile is committed. Zig has
 no lockfile to synchronize, so only `build.zig.zon` changes.
 
+#### Release a repository that is not checked out
+
+`ino release --repo <url>` clones the repository into a temporary directory and
+runs the normal release flow there: bump the version, build and push the image
+when a `Dockerfile` exists, commit, push, and update the deployment. The clone
+uses the repository's default branch and is removed afterwards, so do not rely
+on local changes surviving the run.
+
+`INO_API_KEY` must be set before the clone starts, so an unattended CI job fails
+before it mutates or publishes anything. Supply credentials through a
+token-bearing URL or a configured git credential helper; the temporary clone
+contains whatever the remote URL contained and is deleted afterwards.
+
+`--repo` also works with `auto`, `patch`, `minor`, and `major`:
+
+```bash
+ino patch --repo https://github.com/owner/app.git
+```
+
+#### CI/release container image
+
+`Dockerfile.ci` builds a small image containing `ino`, `git`, and the Docker CLI
+with Buildx. `.github/workflows/ino-image.yml` publishes it to
+`ghcr.io/<owner>/<repo>` on pushes to `main` and on tags. Use it as a job
+container that releases another repository:
+
+```yaml
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/OWNER/ino:latest
+      options: --user root -v /var/run/docker.sock:/var/run/docker.sock
+    steps:
+      - run: >-
+          ino release --repo
+          "https://x-access-token:${{ secrets.RELEASE_TOKEN }}@github.com/OWNER/APP.git"
+        env:
+          INO_API_KEY: ${{ secrets.INO_API_KEY }}
+```
+
+The root `Dockerfile` remains the deployable Ino server image; it is not the CI
+image.
+
 #### Output all versions
 Run `ino new` to print the package semver from `Cargo.toml` or
 `build.zig.zon`, commit-count autoincrement, latest commit date, and full commit

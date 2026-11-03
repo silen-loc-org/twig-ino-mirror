@@ -28,7 +28,7 @@ fn run(allocator: std.mem.Allocator) !void {
     var args = std.ArrayList([]const u8).init(allocator);
     for (raw[1..]) |argument| try args.append(argument);
 
-    if (args.items.len == 0) return release.runRelease(allocator, .auto, .update);
+    if (args.items.len == 0) return release.runReleaseCommand(allocator, .auto, &.{});
     const command = args.items[0];
     if (util.eql(command, "--help") or util.eql(command, "-h")) return printUsage();
     if (util.eql(command, "--version") or util.eql(command, "-V")) {
@@ -41,10 +41,10 @@ fn run(allocator: std.mem.Allocator) !void {
         return;
     }
     if (util.eql(command, "exec")) return execCommand(allocator, args.items[1..]);
-    if (util.eql(command, "auto") or util.eql(command, "release")) return release.runRelease(allocator, .auto, .update);
-    if (util.eql(command, "patch")) return release.runRelease(allocator, .patch, .update);
-    if (util.eql(command, "minor")) return release.runRelease(allocator, .minor, .update);
-    if (util.eql(command, "major")) return release.runRelease(allocator, .major, .update);
+    if (util.eql(command, "auto") or util.eql(command, "release")) return release.runReleaseCommand(allocator, .auto, args.items[1..]);
+    if (util.eql(command, "patch")) return release.runReleaseCommand(allocator, .patch, args.items[1..]);
+    if (util.eql(command, "minor")) return release.runReleaseCommand(allocator, .minor, args.items[1..]);
+    if (util.eql(command, "major")) return release.runReleaseCommand(allocator, .major, args.items[1..]);
     if (util.eql(command, "once")) return once.run(allocator, args.items[1..]);
     return util.fail("unrecognized command `{s}`; run `ino --help`", .{command});
 }
@@ -94,6 +94,7 @@ fn printUsage() void {
         \\  skill     Print guidance for creating a Dockerfile
         \\  exec      Execute a command with versions injected as environment variables
         \\  auto      Automatically bump the version from the latest conventional commit and release
+        \\  release   Same as auto; add --repo <url> to clone and release a remote repository
         \\  patch     Bump the patch version and release
         \\  minor     Bump the minor version and release
         \\  major     Bump the major version and release

@@ -252,6 +252,99 @@ pub fn createApp(
     return util.fail("deployment server could not create the app (HTTP {d})", .{response.status});
 }
 
+pub const ReleaseOptions = struct {
+    repository: ?[]const u8 = null,
+};
+
+/// Parse the arguments of a release command. An empty list keeps the existing
+/// "release the current directory" behavior; `--repo <url>` (or `--repo=<url>`)
+/// selects a repository to clone first.
+pub fn parseReleaseArguments(arguments: []const []const u8) !ReleaseOptions {
+    var options = ReleaseOptions{};
+    var index: usize = 0;
+    while (index < arguments.len) : (index += 1) {
+        const argument = arguments[index];
+        if (util.eql(argument, "--repo") or util.eql(argument, "-r")) {
+            index += 1;
+            if (index >= arguments.len or arguments[index].len == 0) {
+                return util.fail("`--repo` requires a repository URL", .{});
+            }
+            if (options.repository != null) return util.fail("`--repo` may be given only once", .{});
+            options.repository = arguments[index];
+        } else if (util.startsWith(argument, "--repo=")) {
+            const value = argument["--repo=".len..];
+            if (value.len == 0) return util.fail("`--repo` requires a repository URL", .{});
+            if (options.repository != null) return util.fail("`--repo` may be given only once", .{});
+            options.repository = value;
+        } else {
+            return util.fail("unrecognized release argument `{s}`; supported: --repo <url>", .{argument});
+        }
+    }
+    return options;
+}
+
+pub fn runReleaseCommand(
+    allocator: std.mem.Allocator,
+    requested_bump: version.Bump,
+    arguments: []const []const u8,
+) !void {
+    const options = try parseReleaseArguments(arguments);
+    if (options.repository) |repository| {
+        return runReleaseFromRepo(allocator, requested_bump, .update, repository);
+    }
+    return runRelease(allocator, requested_bump, .update);
+}
+
+/// Clone `repository` into a temporary directory and run the normal release
+/// flow there. The API key is checked before cloning so an unattended CI run
+/// fails before it mutates or publishes anything.
+pub fn runReleaseFromRepo(
+    allocator: std.mem.Allocator,
+    requested_bump: version.Bump,
+    action: DeployAction,
+    repository: []const u8,
+) !void {
+    const api_key = util.env("INO_API_KEY") orelse return util.fail(
+        "INO_API_KEY must be set before `ino release --repo`",
+        .{},
+    );
+    if (api_key.len == 0) return util.fail(
+        "INO_API_KEY must be set before `ino release --repo`",
+        .{},
+    );
+
+    const original = try std.process.getCwdAlloc(allocator);
+    const temporary = try temporaryDirectory(allocator);
+    std.posix.chdir(temporary) catch |err| {
+        std.fs.deleteTreeAbsolute(temporary) catch {};
+        return util.fail("entering temporary clone `{s}`: {s}", .{ temporary, @errorName(err) });
+    };
+    defer {
+        std.posix.chdir(original) catch {};
+        std.fs.deleteTreeAbsolute(temporary) catch {};
+    }
+
+    util.printOut("cloning {s}\n", .{repository});
+    const clone = util.run(allocator, &.{ "git", "clone", "--", repository, "." }) catch |err| {
+        return util.fail("starting `git clone`: {s}", .{@errorName(err)});
+    };
+    if (clone.code != 0) {
+        return util.fail("cloning `{s}` failed: {s}", .{ repository, util.trim(clone.stderr) });
+    }
+
+    return runRelease(allocator, requested_bump, action);
+}
+
+fn temporaryDirectory(allocator: std.mem.Allocator) ![]const u8 {
+    const configured = util.env("TMPDIR") orelse util.env("TEMP") orelse "/tmp";
+    const base = if (configured.len == 0) "/tmp" else std.mem.trimRight(u8, configured, "/");
+    const path = try std.fmt.allocPrint(allocator, "{s}/ino-release-{d}", .{ base, std.crypto.random.int(u64) });
+    std.fs.makeDirAbsolute(path) catch |err| {
+        return util.fail("creating temporary directory `{s}`: {s}", .{ path, @errorName(err) });
+    };
+    return path;
+}
+
 pub fn runRelease(
     allocator: std.mem.Allocator,
     requested_bump: version.Bump,
@@ -420,4 +513,25 @@ test "rejects incomplete deployment labels" {
         error.Ino,
         parseImageMetadata(arena.allocator(), "LABEL remote=owner/app ino.deploy.server=https://ino.example.test\n"),
     );
+}
+
+test "parses release arguments with and without --repo" {
+    const local = try parseReleaseArguments(&.{});
+    try std.testing.expect(local.repository == null);
+
+    const separate = try parseReleaseArguments(&.{ "--repo", "https://example.test/app.git" });
+    try std.testing.expectEqualStrings("https://example.test/app.git", separate.repository.?);
+
+    const joined = try parseReleaseArguments(&.{"--repo=https://example.test/app.git"});
+    try std.testing.expectEqualStrings("https://example.test/app.git", joined.repository.?);
+
+    const short = try parseReleaseArguments(&.{ "-r", "https://example.test/app.git" });
+    try std.testing.expectEqualStrings("https://example.test/app.git", short.repository.?);
+}
+
+test "rejects incomplete release arguments" {
+    try std.testing.expectError(error.Ino, parseReleaseArguments(&.{"--repo"}));
+    try std.testing.expectError(error.Ino, parseReleaseArguments(&.{"--repo="}));
+    try std.testing.expectError(error.Ino, parseReleaseArguments(&.{ "--repo", "a", "--repo", "b" }));
+    try std.testing.expectError(error.Ino, parseReleaseArguments(&.{"--unknown"}));
 }
