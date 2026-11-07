@@ -3,8 +3,6 @@
 - Goddess that rescued Odysseus from drowning, before he stranded on the Island of the Phaeacians, Scheria.
 - Tool to create version names, tags and numbers
 
-The implementation is written in Zig and lives in `src-zig/`.
-
 ### Why another one?
 
 The web world knows a lot of tools to determine a version. Many of them use semantic versioning, which has benefits for libraries. Other ideas exist: dates, autoincrementing numbers, commit hashes, etc.
@@ -19,15 +17,15 @@ Ino determines multiple versions simultaneously:
 ### Commands
 
 #### Install
-Run `mise run install` to build the Zig binary and install it to
-`$INO_PREFIX/bin` (default: `~/.local/bin`). An `ino` previously installed with
+Run `mise run install` to build with `cargo build --release --locked` and install
+to `$INO_PREFIX/bin` (default: `~/.local/bin`). An `ino` previously installed with
 `cargo install` (`~/.cargo/bin/ino`) is uninstalled, including its cargo
 metadata, rather than overwritten, since `~/.cargo/bin` usually comes before
 `~/.local/bin` on PATH and a cargo-managed copy would keep returning the old
-build. The task then verifies that `ino` on
-PATH reports the version from `build.zig.zon` and that no other regular-file
-copy on PATH is stale, failing otherwise. Set `INO_PREFIX` to force a different
-prefix (its `bin` directory must be on PATH for the check to pass).
+build. The task then verifies that `ino` on PATH reports the version from
+`Cargo.toml` and that no other regular-file copy on PATH is stale, failing
+otherwise. Without mise, `cargo install --git https://twig.silenlocatelli.ch/twig/ino --locked`
+installs the same tool.
 
 #### Release
 Run `ino` (or `ino auto`) to automatically bump the package version based on the
@@ -42,22 +40,40 @@ declare the image name with a `LABEL remote="owner/image"`; Docker Buildx and
 authentication to that image's registry are then required. A git remote/current
 branch ready for `git push` is always required.
 
-The release command supports Rust and Zig projects. For Rust it reads
-`[package].version` from `Cargo.toml`; for Zig it reads `.version` from
-`build.zig.zon`. If both files exist, `build.zig.zon` takes precedence.
-
-For Rust, the release command synchronizes the workspace version in `Cargo.lock`
-so the locked Docker build succeeds, but intentionally excludes `Cargo.lock`
-from the release commit. The updated lockfile remains modified locally; commit
-it separately if you want to persist it. The Docker build also resolves a stale
+The release command synchronizes the workspace version in `Cargo.lock` so the
+locked Docker build succeeds, but intentionally excludes `Cargo.lock` from the
+release commit. The updated lockfile remains modified locally; commit it
+separately if you want to persist it. The Docker build also resolves a stale
 lockfile inside its disposable builder before compiling with `--locked`, so a
-fresh checkout can build even before that local lockfile is committed. Zig has
-no lockfile to synchronize, so only `build.zig.zon` changes.
+fresh checkout can build even before that local lockfile is committed.
+
+#### Binary releases
+Add a `[package.metadata.ino.binaries]` section to `Cargo.toml` to publish
+prebuilt binaries to the Twig binary registry:
+
+```toml
+[package.metadata.ino.binaries]
+registry = "https://twig.silenlocatelli.ch"
+namespace = "twig"
+repository = "ino"
+targets = ["x86_64-unknown-linux-gnu"]
+```
+
+When this section is present, `ino` builds each target with
+`cargo build --release --locked --target <triple>` and uploads it beside the
+Docker build, before the release commit. Assets are named
+`<package>-<triple>` (with `.exe` for Windows targets) and uploaded to
+`<registry>/api/v1/namespaces/<namespace>/repositories/<repository>/binaries/<version>/`.
+Uploads need `TWIG_TOKEN` (or `INO_TWIG_TOKEN`) with push permission on the
+repository; without it the release fails before anything is built or pushed.
+Twig keeps the three newest SemVer releases and rejects older versions.
+
+Run `ino binaries` (or `mise run binaries`) to build and upload the version in
+`Cargo.toml` without making a release.
 
 #### Output all versions
-Run `ino new` to print the package semver from `Cargo.toml` or
-`build.zig.zon`, commit-count autoincrement, latest commit date, and full commit
-hash.
+Run `ino new` to print the package semver, commit-count autoincrement, latest
+commit date, and full commit hash.
 
 #### Agent deployment skill
 Run `ino skill` to print a reusable agent skill in Markdown. Give it to an agent
@@ -81,8 +97,8 @@ ino exec npm run build
 
 #### Manage applications with Once-compatible commands
 
-`ino once` is a native Zig port of the non-interactive Once CLI, targeting
-Basecamp Once v0.3.4. It drives the local Docker CLI and does not invoke or
+`ino once` is a native Rust port of the non-interactive Once CLI, targeting
+Basecamp Once v0.3.4. It talks directly to Docker Engine and does not invoke or
 require the upstream `once` executable. It discovers apps managed by Once in
 the same Docker namespace (default: `once`), using their existing container
 metadata and persistent volumes; no adoption or redeployment is needed. Run
@@ -133,9 +149,10 @@ service already exists, Ino refuses to start a second scheduler; explicitly
 use `ino once background install --take-over-once` to stop/disable that service
 before installing Ino's. Uninstalling Ino does not silently re-enable Once.
 
-`ino once self-update` clones the project repository and runs `zig build` by
-default. Set `INO_SELF_UPDATE_SCRIPT` to execute a dedicated update script
-instead. The registry crate named `ino` is unrelated and is never used.
+`ino once self-update` runs Cargo installation from the Git URL in
+`[package].repository` by default. Set `INO_SELF_UPDATE_SCRIPT` to execute a
+dedicated update script instead. The registry crate named `ino` is unrelated
+and is never used.
 
 The app proxy image `basecamp/kamal-proxy:once-01` and Docker Engine are
 required for deployment and routing. The compatibility target is pinned to
@@ -145,9 +162,9 @@ compatibility, backup/restore, and background-service reference.
 
 #### VPS server
 
-The VPS server is a Zig HTTP service that runs as a Once-managed app. Build and
-publish the root `Dockerfile` image, then configure the server on a host with
-access to the Once Docker namespace:
+The initial VPS server tracer is built with Actix Web and runs as a
+Once-managed app. Build and publish the root `Dockerfile` image, then configure
+the server on a host with access to the Once Docker namespace:
 
 ```sh
 INO_VERSION="$(ino once version | awk '{print $2}')"

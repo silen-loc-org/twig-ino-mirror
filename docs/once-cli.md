@@ -1,13 +1,14 @@
 # `ino once` reference
 
-`ino once` is Ino's native Zig port of Once's non-interactive CLI, targeted at
-Basecamp Once v0.3.4. It drives the local Docker CLI; it does not execute or
+`ino once` is Ino's native Rust port of Once's non-interactive CLI, targeted at
+Basecamp Once v0.3.4. It uses Docker Engine directly; it does not execute or
 require the upstream `once` program.
 
 ## Compatibility and prerequisites
 
-- Docker Engine must be running and accessible to the user running Ino through
-  the `docker` CLI, including `DOCKER_HOST` where configured.
+- Docker Engine must be running and accessible to the user running Ino. The
+  Docker connection follows Bollard's local Docker configuration, including
+  `DOCKER_HOST` where configured.
 - The default Docker namespace is `once`. Select another namespace with the
   global `-n`/`--namespace` option, for example `ino once --namespace staging list`.
 - Ino discovers apps from Once's container names and `once` metadata labels,
@@ -27,7 +28,7 @@ require the upstream `once` program.
 
 | Command | Purpose |
 | --- | --- |
-| `ino once list` (`ls`) | List apps in the selected namespace and their running state; prints a message when the namespace has no apps. |
+| `ino once list` (`ls`) | List apps in the selected namespace and their running state. |
 | `ino once deploy <image> [flags]` | Deploy an image through the Once proxy and storage conventions. |
 | `ino once start <host>` / `stop <host>` | Start or stop an existing app without replacing its container or volume. |
 | `ino once exec <host> <command> [args…]` | Execute in an app container; terminal sessions use a TTY, while piped sessions keep stdout/stderr separate. The command's exit status is returned by Ino. |
@@ -110,10 +111,12 @@ disabled; uninstalling Ino does not silently re-enable it.
 
 ## Self-update
 
-By default, `ino once self-update` clones the project repository and runs
-`zig build`. Git uses its normal authentication configuration for that URL. To
-use a dedicated updater, set `INO_SELF_UPDATE_SCRIPT` to an executable script
-path. In either case, Ino propagates the updater's nonzero exit status.
+By default, `ino once self-update` runs Cargo installation from the Git
+repository recorded in Ino's `[package].repository` metadata. Cargo uses its
+normal Git authentication configuration for that URL. To use a dedicated
+updater, set `INO_SELF_UPDATE_SCRIPT` to an executable script path. In either
+case, Ino propagates the updater's nonzero exit status. It never installs the
+unrelated crates.io package named `ino`.
 
 ## Scope and source
 
