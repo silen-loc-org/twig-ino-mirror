@@ -1,31 +1,29 @@
-FROM debian:bookworm-slim AS builder
-
-ARG ZIG_VERSION=0.14.1
+FROM rust:1-bookworm AS builder
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
+    && apt-get install -y --no-install-recommends pkg-config libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
-RUN curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" -o /tmp/zig.tar.xz \
-    && tar -C /opt -xf /tmp/zig.tar.xz \
-    && ln -s "/opt/zig-x86_64-linux-${ZIG_VERSION}/zig" /usr/local/bin/zig
-
 WORKDIR /build
-COPY build.zig build.zig.zon ./
-COPY src-zig ./src-zig
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
 COPY skills ./skills
-RUN zig build -Dtarget=x86_64-linux-musl -Doptimize=ReleaseSafe
+# Resolve a stale workspace lock entry in the disposable build stage, then
+# require the release compile to use the resulting lock exactly.
+RUN cargo metadata --format-version 1 >/dev/null \
+    && cargo build --release --locked
 
-FROM docker:27-cli
+FROM debian:bookworm-slim
 
-RUN apk add --no-cache ca-certificates tar gzip
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates libssl3 \
+    && rm -rf /var/lib/apt/lists/*
 
-COPY --from=builder /build/zig-out/bin/ino /usr/local/bin/ino
+COPY --from=builder /build/target/release/ino /usr/local/bin/ino
 
 ENV PORT=80
 EXPOSE 80
 LABEL remote="silenloc/ino" \
       ino.deploy.server="https://ino.silenlocatelli.ch" \
       ino.deploy.host="ino.silenlocatelli.ch"
-ENTRYPOINT ["ino"]
-CMD ["once", "server", "serve"]
+CMD ["ino", "once", "server", "serve"]

@@ -1,18 +1,19 @@
 [tools]
-zig = "0.14.1"
+rust = { version = "latest", components = ["clippy", "rustfmt"] }
 
 [tasks.build]
-description = "Build the Zig binary"
-run = "zig build -Doptimize=ReleaseSafe"
-
-[tasks.test]
-description = "Run the Zig test suite"
-run = "zig build test"
+description = "Build the release binary"
+run = "cargo build --release --locked"
 
 [tasks.verify]
-description = "Run formatting, tests, and a release build"
+description = "Run formatting, Clippy, all tests, and documentation checks"
 run = [
-  "zig fmt --check build.zig src-zig",
-  "zig build test",
-  "zig build -Doptimize=ReleaseSafe",
+  "cargo fmt --all -- --check",
+  "cargo clippy --all-targets --all-features",
+  "cargo test --all-targets --all-features",
+  "cargo doc --all-features --no-deps",
 ]
+
+[tasks.binaries]
+description = "Build the configured binaries and upload them to the Twig binary registry (needs TWIG_TOKEN)"
+run = "cargo run --release --locked -- binaries"

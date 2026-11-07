@@ -5,11 +5,10 @@ set -euo pipefail
 
 # Build once, then make sure the `ino` people actually run is that fresh build:
 #   1. Remove any `ino` installed by `cargo install`, including the cargo
-#      metadata. Ino is not a cargo tool anymore, and ~/.cargo/bin usually
-#      precedes ~/.local/bin on PATH, so leaving it there would keep returning
-#      the old build.
+#      metadata. ~/.cargo/bin usually precedes ~/.local/bin on PATH, so leaving
+#      it there would keep returning the old build.
 #   2. Install to $INO_PREFIX/bin (default ~/.local/bin).
-#   3. Check that `ino` on PATH reports the version from build.zig.zon and that
+#   3. Check that `ino` on PATH reports the version from Cargo.toml and that
 #      no other regular-file copy on PATH is stale, so a shadowed binary fails
 #      the task instead of silently staying on PATH.
 # Set INO_PREFIX to force a different prefix (its bin directory must be on
@@ -23,12 +22,12 @@ fail() {
   exit 1
 }
 
-manifest_version="$(sed -n 's/^[[:space:]]*\.version = "\([^"]*\)".*/\1/p' build.zig.zon | head -n 1)"
-[[ -n "$manifest_version" ]] || fail "could not read .version from build.zig.zon"
+manifest_version="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)"
+[[ -n "$manifest_version" ]] || fail "could not read version from Cargo.toml"
 
 echo "Building ino $manifest_version..."
-zig build -Doptimize=ReleaseSafe
-built="$root/zig-out/bin/ino"
+cargo build --release --locked
+built="$root/target/release/ino"
 [[ -x "$built" ]] || fail "build did not produce $built"
 
 cargo_home="${CARGO_HOME:-$HOME/.cargo}"
