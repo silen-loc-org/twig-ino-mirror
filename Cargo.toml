@@ -1,6 +1,6 @@
 [package]
 name = "ino"
-version = "0.5.22"
+version = "0.5.23"
 edition = "2024"
 repository = "https://twig.silenlocatelli.ch/twig/ino"
 
@@ -42,4 +42,5 @@ pedantic = "warn"
 name = "once_docker"
 path = "tests/once_docker.rs"
 required-features = ["docker-tests"]
+
 

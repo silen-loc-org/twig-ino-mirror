@@ -1137,7 +1137,7 @@ dependencies = [
 
 [[package]]
 name = "ino"
-version = "0.5.21"
+version = "0.5.23"
 dependencies = [
  "actix-web",
  "base64 0.22.1",
@@ -2596,3 +2596,4 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
