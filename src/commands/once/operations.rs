@@ -833,11 +833,13 @@ async fn deploy_with_volume(
     let deployment = async {
         namespace.engine.start_container(&container_id).await?;
         if app.is_server {
-            verify_http_with_retry(&app, namespace.proxy_settings.as_ref()).await
-        } else {
-            proxy::deploy(&*namespace, &app, &container_id).await?;
-            verify_http(&app, namespace.proxy_settings.as_ref()).await
+            // The public URL still routes to the current server, which is the
+            // process running this update, so check the new container directly.
+            let address = proxy::target_address(&app, &container_id);
+            verify_readiness(&format!("http://{address}")).await?;
         }
+        proxy::deploy(&*namespace, &app, &container_id).await?;
+        verify_http(&app, namespace.proxy_settings.as_ref()).await
     }
     .await;
 
@@ -854,15 +856,20 @@ async fn deploy_with_volume(
         return Err(error);
     }
 
-    let app_prefix = format!("{}-app-{name}-", namespace.name);
-    for old in namespace.engine.list_containers().await? {
-        if old.id != container_id
-            && old
-                .names
-                .iter()
-                .any(|old_name| old_name.trim_start_matches('/').starts_with(&app_prefix))
-        {
-            namespace.engine.remove_container(&old.id).await?;
+    // A server app's previous container is the process handling this update, so
+    // it cannot be removed from here without losing the response. The new
+    // server removes superseded containers when it starts (see `server::serve`).
+    if !app.is_server {
+        let app_prefix = format!("{}-app-{name}-", namespace.name);
+        for old in namespace.engine.list_containers().await? {
+            if old.id != container_id
+                && old
+                    .names
+                    .iter()
+                    .any(|old_name| old_name.trim_start_matches('/').starts_with(&app_prefix))
+            {
+                namespace.engine.remove_container(&old.id).await?;
+            }
         }
     }
 
@@ -1016,14 +1023,8 @@ async fn verify_http(
     Ok(())
 }
 
-async fn verify_http_with_retry(
-    app: &Application,
-    proxy_settings: Option<&super::model::ProxySettings>,
-) -> Result<(), OnceError> {
-    let url = app.url(proxy_settings);
-    if url.is_empty() {
-        return Ok(());
-    }
+/// Polls `{url}/up` until it succeeds or two minutes pass.
+async fn verify_readiness(url: &str) -> Result<(), OnceError> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
         .build()

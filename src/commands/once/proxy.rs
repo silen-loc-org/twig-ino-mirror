@@ -131,11 +131,10 @@ pub async fn boot(namespace: &mut Namespace) -> Result<(), OnceError> {
     Ok(())
 }
 
-pub async fn deploy(
-    namespace: &Namespace,
-    app: &Application,
-    target: &str,
-) -> Result<(), OnceError> {
+/// The Docker-network address of a container's HTTP listener, as kamal-proxy
+/// and other containers on the namespace network reach it: the short container
+/// id, plus the port when a server app listens somewhere other than 80.
+pub fn target_address(app: &Application, target: &str) -> String {
     let short_id = target.chars().take(12).collect::<String>();
     let port = if app.is_server {
         app.settings
@@ -146,7 +145,15 @@ pub async fn deploy(
     } else {
         None
     };
-    let proxy_target = port.map_or(short_id.clone(), |port| format!("{short_id}:{port}"));
+    port.map_or(short_id.clone(), |port| format!("{short_id}:{port}"))
+}
+
+pub async fn deploy(
+    namespace: &Namespace,
+    app: &Application,
+    target: &str,
+) -> Result<(), OnceError> {
+    let proxy_target = target_address(app, target);
     let mut command = vec![
         "kamal-proxy".to_owned(),
         "deploy".to_owned(),
@@ -241,4 +248,52 @@ pub async fn save_state(namespace: &Namespace, state: &OnceState) -> Result<(), 
             archive_data,
         )
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+    use crate::commands::once::model::AppSettings;
+
+    fn app(is_server: bool, port: Option<&str>) -> Application {
+        let mut env_vars = HashMap::new();
+        if let Some(port) = port {
+            env_vars.insert("PORT".to_owned(), port.to_owned());
+        }
+        Application {
+            container_id: "0123456789abcdef".into(),
+            settings: AppSettings {
+                env_vars,
+                ..AppSettings::default()
+            },
+            running: true,
+            created: 0,
+            is_server,
+        }
+    }
+
+    #[test]
+    fn target_address_uses_the_short_id_and_a_non_default_server_port() {
+        let plain = app(false, None);
+        assert_eq!(target_address(&plain, "0123456789abcdef"), "0123456789ab");
+        assert_eq!(
+            target_address(&app(true, None), "0123456789abcdef"),
+            "0123456789ab"
+        );
+        assert_eq!(
+            target_address(&app(true, Some("80")), "0123456789abcdef"),
+            "0123456789ab"
+        );
+        assert_eq!(
+            target_address(&app(true, Some("8080")), "0123456789abcdef"),
+            "0123456789ab:8080"
+        );
+        // Non-server apps ignore PORT; kamal-proxy reaches them on the default port.
+        assert_eq!(
+            target_address(&app(false, Some("8080")), "0123456789abcdef"),
+            "0123456789ab"
+        );
+    }
 }

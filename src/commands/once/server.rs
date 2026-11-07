@@ -1,11 +1,17 @@
 mod api;
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use super::{
-    cli::ServerSetupArgs, docker::DockerEngine, error::OnceError, namespace::Namespace, operations,
-    proxy,
+    cli::ServerSetupArgs,
+    docker::DockerEngine,
+    error::OnceError,
+    namespace::{Application, Namespace},
+    operations, proxy,
 };
+
+/// How long a superseded server keeps running after its replacement is routed.
+const SUPERSEDED_GRACE: Duration = Duration::from_secs(15);
 
 pub async fn setup(namespace: &mut Namespace, args: ServerSetupArgs) -> Result<(), OnceError> {
     validate_host(&args.host)?;
@@ -36,10 +42,14 @@ pub async fn serve(namespace_name: String) -> Result<(), OnceError> {
     let engine = Arc::new(DockerEngine::connect()?);
     let mut namespace = Namespace::restore(engine, namespace_name).await?;
     namespace.setup().await?;
-    let server_app = namespace
-        .applications
-        .iter()
-        .find(|app| app.is_server)
+    // Docker sets the hostname to this container's short id. During an update
+    // both the old and new server containers exist, so match on it rather than
+    // taking the first server app.
+    let hostname = std::env::var("HOSTNAME").unwrap_or_default();
+    let server_apps = || namespace.applications.iter().filter(|app| app.is_server);
+    let server_app = server_apps()
+        .find(|app| !hostname.is_empty() && app.container_id.starts_with(&hostname))
+        .or_else(|| server_apps().next())
         .ok_or_else(|| {
             OnceError::Io("no configured Ino server app found in this namespace".into())
         })?
@@ -53,20 +63,59 @@ pub async fn serve(namespace_name: String) -> Result<(), OnceError> {
     let server_handle = http_server.handle();
     let server_task = actix_web::rt::spawn(http_server);
 
-    let route = {
+    let (route, engine, namespace_name) = {
         let namespace = namespace.lock().await;
-        proxy::deploy(&namespace, &server_app, &server_app.container_id).await
+        let route = proxy::deploy(&namespace, &server_app, &server_app.container_id).await;
+        (route, namespace.engine.clone(), namespace.name.clone())
     };
     if let Err(error) = route {
         server_handle.stop(true).await;
         let _ = server_task.await;
         return Err(error);
     }
+    // The previous server may still be answering the update request that
+    // started this container. Give that response time to go out first.
+    let superseded_app = server_app.clone();
+    actix_web::rt::spawn(async move {
+        tokio::time::sleep(SUPERSEDED_GRACE).await;
+        remove_superseded_servers(&engine, &namespace_name, &superseded_app).await;
+    });
 
     server_task
         .await
         .map_err(|error| OnceError::Io(format!("Actix Web server task failed: {error}")))?
         .map_err(|error| OnceError::Io(format!("running Actix Web server: {error}")))
+}
+
+/// Removes the previous server containers of this namespace once this one is
+/// routed. Failures are logged rather than failing startup, because the new
+/// server is already serving traffic.
+async fn remove_superseded_servers(
+    engine: &DockerEngine,
+    namespace_name: &str,
+    server_app: &Application,
+) {
+    let prefix = format!("{namespace_name}-app-{}-", server_app.settings.name);
+    let containers = match engine.list_containers().await {
+        Ok(containers) => containers,
+        Err(error) => {
+            eprintln!("ino: listing superseded server containers: {error}");
+            return;
+        }
+    };
+    for old in containers {
+        let is_previous = old.id != server_app.container_id
+            && old
+                .names
+                .iter()
+                .any(|name| name.trim_start_matches('/').starts_with(&prefix));
+        if is_previous && let Err(error) = engine.remove_container(&old.id).await {
+            eprintln!(
+                "ino: removing superseded server container {}: {error}",
+                old.id
+            );
+        }
+    }
 }
 
 fn required_api_key() -> Result<String, OnceError> {

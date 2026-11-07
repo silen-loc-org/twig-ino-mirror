@@ -61,8 +61,6 @@ impl DeploymentContext {
         })
     }
 
-    // Checked just before deploying, not at preparation, so the app list is
-    // current after the image build and push.
     fn check_presence(&self, action: &DeployAction) -> Result<(), Box<dyn Error>> {
         self.runtime.block_on(check_app_presence(
             &self.client,
@@ -134,6 +132,16 @@ pub fn run_release(requested_bump: Bump, action: &DeployAction) -> Result<(), Bo
     let deployment = target
         .map(|target| DeploymentContext::prepare(target, action))
         .transpose()?;
+    // Checked before any version bump, image push, or commit, so a failed check
+    // leaves nothing half-released.
+    if let Some(deployment) = &deployment {
+        deployment.check_presence(action).map_err(|error| {
+            ContextError::new(
+                format!("checking `{}` before releasing", deployment.target.host),
+                std::io::Error::other(error.to_string()),
+            )
+        })?;
+    }
 
     // Bump both package version records before building. Cargo.lock is kept in
     // the working tree for the locked image build but intentionally excluded
@@ -166,12 +174,6 @@ pub fn run_release(requested_bump: Bump, action: &DeployAction) -> Result<(), Bo
     run_command("git", &["push"])?;
 
     if let (Some(deployment), Some(remote)) = (&deployment, &docker_image) {
-        deployment.check_presence(action).map_err(|error| {
-            ContextError::new(
-                format!("checking `{}` before deploying", deployment.target.host),
-                std::io::Error::other(error.to_string()),
-            )
-        })?;
         let image = format!("{remote}:{version}");
         deployment.deploy(action, &image).map_err(|error| {
             ContextError::new(
