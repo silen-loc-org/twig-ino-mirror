@@ -48,20 +48,59 @@ struct InoMetadata {
     binaries: Option<BinaryConfig>,
 }
 
-/// A configured upload: the binary registry settings plus the Twig token.
+/// The binary registry settings read from `Cargo.toml` metadata.
 #[derive(Debug)]
-pub struct Upload {
+struct Settings {
     config: BinaryConfig,
     package: String,
     version: String,
     target_directory: PathBuf,
+}
+
+/// A configured upload, ready to build and send to the registry.
+#[derive(Debug)]
+pub struct Upload {
+    settings: Settings,
     token: String,
 }
 
-/// Reads the binary registry configuration for the crate in the current
-/// directory. Returns `None` when the crate has no `binaries` section, and
-/// fails before any build when the section exists but no token is set.
+/// Returns the upload for the crate in the current directory, or `None` when
+/// binaries are not configured or no Twig token is set. Without a token the
+/// build and upload are skipped with a notice rather than failing the release.
 pub fn load() -> Result<Option<Upload>, Box<dyn Error>> {
+    let Some(settings) = read_settings()? else {
+        return Ok(None);
+    };
+    let Some(token) = twig_token() else {
+        println!("skipping binary build and upload: TWIG_TOKEN is not set");
+        return Ok(None);
+    };
+    Ok(Some(Upload { settings, token }))
+}
+
+/// `ino binaries`: build and upload the configured binaries for the current
+/// version in `Cargo.toml`. Skips with a notice when no Twig token is set.
+pub fn run() -> Result<(), Box<dyn Error>> {
+    let settings = read_settings()?.ok_or(
+        "no [package.metadata.ino.binaries] section in Cargo.toml; add a registry, namespace, repository, and targets",
+    )?;
+    let Some(token) = twig_token() else {
+        println!("skipping binary build and upload: TWIG_TOKEN is not set");
+        return Ok(());
+    };
+    let version = settings.version.clone();
+    Upload { settings, token }.publish(&version)?;
+    Ok(())
+}
+
+fn twig_token() -> Option<String> {
+    std::env::var("TWIG_TOKEN")
+        .or_else(|_| std::env::var("INO_TWIG_TOKEN"))
+        .ok()
+        .filter(|token| !token.is_empty())
+}
+
+fn read_settings() -> Result<Option<Settings>, Box<dyn Error>> {
     if !Path::new("Cargo.toml").is_file() {
         return Ok(None);
     }
@@ -79,31 +118,12 @@ pub fn load() -> Result<Option<Upload>, Box<dyn Error>> {
         return Ok(None);
     };
     validate_config(&config)?;
-    let token = std::env::var("TWIG_TOKEN")
-        .or_else(|_| std::env::var("INO_TWIG_TOKEN"))
-        .ok()
-        .filter(|token| !token.is_empty())
-        .ok_or(
-            "TWIG_TOKEN must be set to upload binaries to the Twig registry (configured in [package.metadata.ino.binaries])",
-        )?;
-    Ok(Some(Upload {
+    Ok(Some(Settings {
         config,
         package: package.name,
         version: package.version,
         target_directory: metadata.target_directory,
-        token,
     }))
-}
-
-/// `ino binaries`: build and upload the configured binaries for the current
-/// version in `Cargo.toml`.
-pub fn run() -> Result<(), Box<dyn Error>> {
-    let upload = load()?.ok_or(
-        "no [package.metadata.ino.binaries] section in Cargo.toml; add a registry, namespace, repository, and targets",
-    )?;
-    let version = upload.version.clone();
-    upload.publish(&version)?;
-    Ok(())
 }
 
 impl Upload {
@@ -120,10 +140,11 @@ impl Upload {
             .map_err(|error| ContextError::new("starting binary upload runtime", error))?;
 
         let mut published = 0;
-        for target in &self.config.targets {
+        for target in &self.settings.config.targets {
             let artifact = self.build(target)?;
             let bytes = read_artifact(&artifact)?;
-            let filename = asset_filename(&self.package, target, target.contains("windows"));
+            let filename =
+                asset_filename(&self.settings.package, target, target.contains("windows"));
             runtime.block_on(self.upload(&client, version, &filename, bytes))?;
             published += 1;
         }
@@ -131,7 +152,7 @@ impl Upload {
     }
 
     fn build(&self, target: &str) -> Result<PathBuf, Box<dyn Error>> {
-        println!("building {} for {target}", self.package);
+        println!("building {} for {target}", self.settings.package);
         let status = Command::new("cargo")
             .args(["build", "--release", "--locked", "--target", target])
             .status()
@@ -147,10 +168,11 @@ impl Upload {
             ""
         };
         let artifact = self
+            .settings
             .target_directory
             .join(target)
             .join("release")
-            .join(format!("{}{executable}", self.package));
+            .join(format!("{}{executable}", self.settings.package));
         if !artifact.is_file() {
             return Err(format!("cargo build did not produce {}", artifact.display()).into());
         }
@@ -165,7 +187,7 @@ impl Upload {
         bytes: Vec<u8>,
     ) -> Result<(), Box<dyn Error>> {
         let size = bytes.len();
-        let url = binary_url(&self.config, version, filename)?;
+        let url = binary_url(&self.settings.config, version, filename)?;
         let response = client
             .put(url)
             .bearer_auth(&self.token)
@@ -178,7 +200,7 @@ impl Upload {
         if status.is_success() {
             println!(
                 "uploaded {filename} ({size} bytes) to {}/{} v{version}",
-                self.config.namespace, self.config.repository
+                self.settings.config.namespace, self.settings.config.repository
             );
             return Ok(());
         }
@@ -189,8 +211,8 @@ impl Upload {
             401 | 403 => format!(
                 "Twig rejected the binary upload for `{filename}` (HTTP {}); TWIG_TOKEN needs push permission for {}/{}",
                 status.as_u16(),
-                self.config.namespace,
-                self.config.repository
+                self.settings.config.namespace,
+                self.settings.config.repository
             ),
             409 => format!(
                 "Twig refused `{filename}` because version {version} is older than its three retained releases"

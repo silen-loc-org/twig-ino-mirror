@@ -22,9 +22,9 @@ to `$INO_PREFIX/bin` (default: `~/.local/bin`). An `ino` previously installed wi
 `cargo install` (`~/.cargo/bin/ino`) is uninstalled, including its cargo
 metadata, rather than overwritten, since `~/.cargo/bin` usually comes before
 `~/.local/bin` on PATH and a cargo-managed copy would keep returning the old
-build. The task then verifies that `ino` on PATH reports the version from
-`Cargo.toml` and that no other regular-file copy on PATH is stale, failing
-otherwise. Without mise, `cargo install --git https://twig.silenlocatelli.ch/twig/ino --locked`
+build. Any other regular-file `ino` on PATH that differs from the new build is
+overwritten. The task then verifies that `ino` on PATH reports the version from
+`Cargo.toml`. Without mise, `cargo install --git https://twig.silenlocatelli.ch/twig/ino --locked`
 installs the same tool.
 
 #### Release
@@ -65,7 +65,8 @@ Docker build, before the release commit. Assets are named
 `<package>-<triple>` (with `.exe` for Windows targets) and uploaded to
 `<registry>/api/v1/namespaces/<namespace>/repositories/<repository>/binaries/<version>/`.
 Uploads need `TWIG_TOKEN` (or `INO_TWIG_TOKEN`) with push permission on the
-repository; without it the release fails before anything is built or pushed.
+repository. If neither is set, the binary build and upload are skipped with a
+notice and the release continues.
 Twig keeps the three newest SemVer releases and rejects older versions.
 
 Run `ino binaries` (or `mise run binaries`) to build and upload the version in

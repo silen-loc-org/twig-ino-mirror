@@ -17,3 +17,95 @@ run = [
 [tasks.binaries]
 description = "Build the configured binaries and upload them to the Twig binary registry (needs TWIG_TOKEN)"
 run = "cargo run --release --locked -- binaries"
+
+[tasks.install]
+description = "Build, install, and verify ino on PATH (overwrites stale copies; removes the cargo-installed ino; INO_PREFIX overrides the prefix)"
+shell = "bash -euo pipefail -c"
+run = '''
+# Build once, then make sure the `ino` people actually run is that fresh build:
+#   1. Remove any `ino` installed by `cargo install`, including the cargo
+#      metadata. ~/.cargo/bin usually precedes ~/.local/bin on PATH, so leaving
+#      it there would keep returning the old build.
+#   2. Install to $INO_PREFIX/bin (default ~/.local/bin).
+#   3. Overwrite any other regular-file `ino` on PATH that differs from this
+#      build, so a shadowed copy cannot keep answering, then check that `ino`
+#      on PATH reports the version from Cargo.toml.
+# Set INO_PREFIX to force a different prefix (its bin directory must be on
+# PATH). Pointing INO_PREFIX at the cargo bin directory is rejected.
+
+root="${MISE_PROJECT_ROOT:-$PWD}"
+cd "$root"
+
+fail() {
+  echo "install: $*" >&2
+  exit 1
+}
+
+manifest_version="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)"
+[[ -n "$manifest_version" ]] || fail "could not read version from Cargo.toml"
+
+echo "Building ino $manifest_version..."
+cargo build --release --locked
+built="$root/target/release/ino"
+[[ -x "$built" ]] || fail "build did not produce $built"
+
+cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+cargo_bin="$cargo_home/bin"
+if [[ -n "${INO_PREFIX:-}" ]]; then
+  install_dir="$INO_PREFIX/bin"
+else
+  install_dir="$HOME/.local/bin"
+fi
+install -d "$install_dir"
+install_dir="$(cd "$install_dir" && pwd -P)"
+cargo_bin_real="$(cd "$cargo_bin" 2>/dev/null && pwd -P || printf '%s' "$cargo_bin")"
+[[ "$install_dir" != "$cargo_bin_real" ]] || fail "refusing to install into the cargo bin directory ($cargo_bin_real); choose another INO_PREFIX"
+
+# Remove the old cargo installation instead of replacing it: nothing should
+# resolve to a cargo-managed ino, and cargo should no longer track one.
+cargo_installed=false
+if [[ -e "$cargo_bin/ino" || -L "$cargo_bin/ino" ]]; then
+  cargo_installed=true
+elif [[ -f "$cargo_home/.crates2.json" ]] && grep -q '"ino ' "$cargo_home/.crates2.json"; then
+  cargo_installed=true
+elif [[ -f "$cargo_home/.crates.toml" ]] && grep -q '"ino ' "$cargo_home/.crates.toml"; then
+  cargo_installed=true
+fi
+if $cargo_installed; then
+  if command -v cargo >/dev/null 2>&1; then
+    # cargo refuses to uninstall when its recorded binary is already missing;
+    # restore a placeholder so it can remove both the binary and its metadata.
+    [[ -e "$cargo_bin/ino" ]] || install -m 755 "$built" "$cargo_bin/ino"
+    cargo uninstall ino >/dev/null 2>&1 || true
+  fi
+  rm -f "$cargo_bin/ino"
+  echo "Removed cargo-installed ino at $cargo_bin/ino"
+fi
+
+install -m 755 "$built" "$install_dir/ino"
+installed="$install_dir/ino"
+echo "Installed ino $manifest_version to $installed"
+
+# Check the result: every regular-file `ino` on PATH must be this build, and
+# the one PATH resolves to must report the right version. Symlinks (such as a
+# mise shim) are allowed because they delegate to the resolved binary.
+resolved="$(command -v ino || true)"
+[[ -n "$resolved" ]] || fail "$install_dir is not on PATH; add it (e.g. export PATH=\"$install_dir:\$PATH\") and rerun"
+
+while IFS= read -r dir; do
+  [[ -n "$dir" ]] || continue
+  candidate="$dir/ino"
+  [[ -f "$candidate" && ! -L "$candidate" ]] || continue
+  if ! cmp -s "$candidate" "$installed"; then
+    install -m 755 "$installed" "$candidate" || fail "could not overwrite stale ino at $candidate; remove it or fix its permissions"
+    echo "Overwrote stale ino at $candidate"
+  fi
+done < <(printf '%s\n' "$PATH" | tr ':' '\n')
+
+if ! reported="$("$resolved" --version 2>&1)"; then
+  fail "$resolved --version failed: $reported"
+fi
+[[ "$reported" == "ino $manifest_version" ]] || fail "$resolved reports '$reported', expected 'ino $manifest_version'"
+
+echo "Verified: $resolved reports $reported"
+'''
