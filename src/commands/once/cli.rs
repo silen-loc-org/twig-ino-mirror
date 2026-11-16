@@ -78,9 +78,9 @@ pub enum ServerCommand {
 
 #[derive(Debug, Args)]
 pub struct ServerUiArgs {
-    /// Origin of the Ino server, such as <https://ino.example.com>
+    /// Origin of the Ino server, such as <https://ino.example.com> (defaults to `INO_SERVER_URL`)
     #[arg(long)]
-    pub server: String,
+    pub server: Option<String>,
     /// Local port for the console, served on 127.0.0.1
     #[arg(long, default_value_t = 7878)]
     pub port: u16,

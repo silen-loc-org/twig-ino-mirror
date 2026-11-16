@@ -45,10 +45,18 @@ pub fn run(args: ServerUiArgs) -> Result<(), Box<dyn std::error::Error>> {
     if port == 0 {
         return Err("console port must be between 1 and 65535".into());
     }
+    let server = resolve_server(server, std::env::var("INO_SERVER_URL").ok())
+        .ok_or("pass --server or set INO_SERVER_URL to the Ino server URL")?;
     let server = release::parse_deployment_server(&server)?;
     let api_key = remote::read_api_key()?;
     actix_web::rt::System::new().block_on(serve(server, api_key, port, !no_open))?;
     Ok(())
+}
+
+/// The flag wins; `INO_SERVER_URL` is used when the flag is absent or blank.
+fn resolve_server(flag: Option<String>, env: Option<String>) -> Option<String> {
+    flag.filter(|value| !value.trim().is_empty())
+        .or_else(|| env.filter(|value| !value.trim().is_empty()))
 }
 
 struct ConsoleState {
@@ -288,7 +296,20 @@ fn open_browser(url: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{session_token, token_matches};
+    use super::{resolve_server, session_token, token_matches};
+
+    #[test]
+    fn server_comes_from_the_flag_then_the_environment() {
+        let url = |value: &str| Some(value.to_owned());
+        assert_eq!(
+            resolve_server(url("https://a"), url("https://b")),
+            url("https://a")
+        );
+        assert_eq!(resolve_server(None, url("https://b")), url("https://b"));
+        assert_eq!(resolve_server(url(" "), url("https://b")), url("https://b"));
+        assert_eq!(resolve_server(None, url("")), None);
+        assert_eq!(resolve_server(None, None), None);
+    }
 
     #[test]
     fn session_tokens_are_long_random_and_compared_exactly() {

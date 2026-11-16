@@ -125,12 +125,14 @@ conflicts return `409`, and Docker/proxy failures return `502`.
 
 ## Local console
 
-`ino once server ui --server https://ino.example.com` serves a management page
-for the apps on that server, on your own machine:
+`ino once server ui` serves a management page for the apps on an Ino server, on
+your own machine. The server comes from `--server`, or from `INO_SERVER_URL` when
+the flag is absent:
 
 ```sh
+export INO_SERVER_URL="https://ino.example.com"
 export INO_API_KEY="…"   # or leave it unset to be prompted with hidden input
-ino once server ui --server https://ino.example.com
+ino once server ui
 ```
 
 The console binds `127.0.0.1` (`--port`, default `7878`) and opens the page in
