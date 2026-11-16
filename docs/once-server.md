@@ -43,7 +43,10 @@ The server exposes:
 | `GET /up` | None | `200 {"status":"ok"}` |
 | `GET /api/v1/apps` | `Authorization: Bearer <INO_API_KEY>` | `200` array of redacted app summaries refreshed from the selected Once namespace |
 | `POST /api/v1/apps` | `Authorization: Bearer <INO_API_KEY>` | `201` redacted summary after Once deploy and `/up` verification |
+| `GET /api/v1/apps/{host}` | `Authorization: Bearer <INO_API_KEY>` | `200` summary plus redacted settings: TLS, auto-update, resources, backup path, SMTP and registry without passwords |
 | `PATCH /api/v1/apps/{host}` | `Authorization: Bearer <INO_API_KEY>` | `200` redacted summary after safe image/settings update |
+| `GET /api/v1/apps/{host}/env` | `Authorization: Bearer <INO_API_KEY>` | `200 {"env":{...},"reserved":[...]}` with the app's own variables and the names Ino manages |
+| `PUT /api/v1/apps/{host}/env` | `Authorization: Bearer <INO_API_KEY>` | `200` same shape after replacing the app's own variables and redeploying |
 | `POST /api/v1/apps/{host}/start` | `Authorization: Bearer <INO_API_KEY>` | `200` refreshed app summary |
 | `POST /api/v1/apps/{host}/stop` | `Authorization: Bearer <INO_API_KEY>` | `200` refreshed app summary |
 | `POST /api/v1/apps/{host}/restart` | `Authorization: Bearer <INO_API_KEY>` | `200` refreshed app summary |
@@ -52,8 +55,29 @@ The server exposes:
 | `GET /api/v1/apps/{host}/logs?tail=100` | `Authorization: Bearer <INO_API_KEY>` | `200` bounded log output |
 
 Missing or invalid bearer credentials receive a JSON `401` response. App
-summaries include name, hostname, image, running state, and URL; environment
-values, SMTP/registry credentials, and Once keys are not returned.
+summaries include name, hostname, image, running state, URL, and `isServer`.
+Lists and detail responses never include environment values, SMTP or registry
+passwords, or Once keys. Only the environment endpoint returns variable values,
+so the bearer key is the only way to read them.
+
+### Environment variables
+
+`GET` and `PUT` on `/api/v1/apps/{host}/env` manage the variables an operator
+sets on an app. They are the app's own variables, as in `ino once update --env`;
+Once-derived values are not listed. `reserved` names the variables Ino owns:
+`SECRET_KEY_BASE`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `DISABLE_SSL`,
+`NUM_CPUS`, `BASE_URL`, the `SMTP_*` and `MAILER_FROM_ADDRESS` variables, and,
+on the server app, `PORT`. A `PUT` that names a reserved variable returns `400`
+with code `reserved_environment`; reserved values already stored are kept.
+
+`PUT` replaces the app's own variables with the body, so send the complete set
+and leave out names to remove them. Names must match `[A-Za-z_][A-Za-z0-9_]*`
+and be at most 128 bytes; values cannot contain NUL bytes. The request body is
+limited to 128 KiB. Saving redeploys the container from its current image without
+pulling again. The app must be running; a stopped app returns `409` with code
+`application_state_conflict`. The server app can change its own variables, which
+replaces it the same way a `PATCH` does, so a client may see a dropped connection
+and should read `GET /api/v1/apps` to confirm it is back.
 
 Deploy request fields mirror the Once app settings while keeping sensitive
 values inside the authenticated request body:
@@ -98,6 +122,28 @@ and 64 KiB of command text. Invalid JSON, query, and path inputs receive
 sanitized JSON errors; error responses never include raw Docker messages or
 request settings. Missing applications return `404`, invalid state and hostname
 conflicts return `409`, and Docker/proxy failures return `502`.
+
+## Local console
+
+`ino once server ui --server https://ino.example.com` serves a management page
+for the apps on that server, on your own machine:
+
+```sh
+export INO_API_KEY="…"   # or leave it unset to be prompted with hidden input
+ino once server ui --server https://ino.example.com
+```
+
+The console binds `127.0.0.1` (`--port`, default `7878`) and opens the page in
+your browser unless `--no-open` is given. It lists the apps, and for each one
+shows the environment (values hidden until you reveal them), overview and
+lifecycle, logs, a non-interactive command runner, and settings. New apps and
+removal are in the same page.
+
+The bearer key stays in the console process and is never sent to the browser.
+The page is reachable only through the address the console prints, which
+carries a random token for that run, and only from `127.0.0.1` or `localhost`
+host names. Requests reach the server only on the `/up` and `/api/v1` paths.
+Stop the console with Ctrl+C; the token is discarded with it.
 
 ## Release-triggered deployment
 

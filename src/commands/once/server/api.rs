@@ -1,4 +1,4 @@
-use std::{future::Future, net::SocketAddr, pin::Pin, sync::Arc};
+use std::{collections::BTreeMap, future::Future, net::SocketAddr, pin::Pin, sync::Arc};
 
 use actix_web::{
     App, Error, HttpResponse, HttpServer,
@@ -15,16 +15,21 @@ use tokio::sync::Mutex;
 use super::super::{
     cli::SettingsFlags,
     error::OnceError,
-    model::{AppSummary, BackupSettings, ContainerResources, RegistrySettings, SmtpSettings},
+    model::{
+        AppDetail, AppEnvironment, AppSummary, BackupSettings, ContainerResources,
+        RegistrySettings, SmtpSettings,
+    },
     namespace::Namespace,
     operations,
     settings::registry_host,
 };
 
 type AppsFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<AppSummary>, OnceError>> + Send + 'a>>;
+type DetailFuture<'a> = Pin<Box<dyn Future<Output = Result<AppDetail, OnceError>> + Send + 'a>>;
 type DeployFuture<'a> = Pin<Box<dyn Future<Output = Result<AppSummary, OnceError>> + Send + 'a>>;
 type UpdateFuture<'a> = Pin<Box<dyn Future<Output = Result<AppSummary, OnceError>> + Send + 'a>>;
 type RemoveFuture<'a> = Pin<Box<dyn Future<Output = Result<(), OnceError>> + Send + 'a>>;
+type EnvFuture<'a> = Pin<Box<dyn Future<Output = Result<AppEnvironment, OnceError>> + Send + 'a>>;
 type ExecFuture<'a> = Pin<Box<dyn Future<Output = Result<ExecResponse, OnceError>> + Send + 'a>>;
 type LogsFuture<'a> = Pin<Box<dyn Future<Output = Result<LogsResponse, OnceError>> + Send + 'a>>;
 
@@ -44,6 +49,9 @@ enum LifecycleAction {
 
 pub trait AppManager: Send + Sync {
     fn list_apps(&self) -> AppsFuture<'_>;
+    fn detail(&self, host: String) -> DetailFuture<'_>;
+    fn environment(&self, host: String) -> EnvFuture<'_>;
+    fn set_environment(&self, host: String, env: BTreeMap<String, String>) -> EnvFuture<'_>;
     fn deploy(&self, image: String, flags: SettingsFlags) -> DeployFuture<'_>;
     fn update(&self, host: String, request: UpdateRequest) -> UpdateFuture<'_>;
     fn start(&self, host: String) -> DeployFuture<'_>;
@@ -70,6 +78,32 @@ impl AppManager for NamespaceManager {
             let mut namespace = self.namespace.lock().await;
             namespace.refresh().await?;
             Ok(operations::app_summaries(&namespace))
+        })
+    }
+
+    fn detail(&self, host: String) -> DetailFuture<'_> {
+        Box::pin(async move {
+            let mut namespace = self.namespace.lock().await;
+            namespace.refresh().await?;
+            operations::app_detail(&namespace, &host)
+        })
+    }
+
+    fn environment(&self, host: String) -> EnvFuture<'_> {
+        Box::pin(async move {
+            let mut namespace = self.namespace.lock().await;
+            namespace.refresh().await?;
+            operations::app_environment(&namespace, &host)
+        })
+    }
+
+    fn set_environment(&self, host: String, env: BTreeMap<String, String>) -> EnvFuture<'_> {
+        Box::pin(async move {
+            let mut namespace = self.namespace.lock().await;
+            namespace.refresh().await?;
+            let result = operations::set_env_api(&mut namespace, &host, &env).await;
+            refresh_after_mutation(&mut namespace, result).await?;
+            operations::app_environment(&namespace, &host)
         })
     }
 
@@ -288,6 +322,11 @@ pub struct ExecRequest {
     pub command: Vec<String>,
 }
 
+#[derive(Deserialize)]
+pub struct EnvRequest {
+    pub env: BTreeMap<String, String>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecResponse {
@@ -503,7 +542,10 @@ fn configure_api(config: &mut web::ServiceConfig) {
             .wrap(middleware::from_fn(authenticate))
             .route("/apps", web::get().to(list_apps))
             .route("/apps", web::post().to(deploy_app))
+            .route("/apps/{host}", web::get().to(get_app))
             .route("/apps/{host}", web::patch().to(update_app))
+            .route("/apps/{host}/env", web::get().to(get_env))
+            .route("/apps/{host}/env", web::put().to(put_env))
             .route("/apps/{host}/start", web::post().to(start_app))
             .route("/apps/{host}/stop", web::post().to(stop_app))
             .route("/apps/{host}/restart", web::post().to(restart_app))
@@ -526,6 +568,39 @@ async fn list_apps(state: web::Data<ApiState>) -> HttpResponse {
                 message: "unable to read applications from Docker",
             },
         }),
+    }
+}
+
+async fn get_app(state: web::Data<ApiState>, host: web::Path<String>) -> HttpResponse {
+    match state.app_manager.detail(host.into_inner()).await {
+        Ok(app) => HttpResponse::Ok().json(app),
+        Err(error) => error_response(&error),
+    }
+}
+
+async fn get_env(state: web::Data<ApiState>, host: web::Path<String>) -> HttpResponse {
+    match state.app_manager.environment(host.into_inner()).await {
+        Ok(environment) => HttpResponse::Ok().json(environment),
+        Err(error) => error_response(&error),
+    }
+}
+
+async fn put_env(
+    state: web::Data<ApiState>,
+    host: web::Path<String>,
+    request: web::Json<EnvRequest>,
+) -> HttpResponse {
+    let request = request.into_inner();
+    if let Err(message) = validate_env(&request.env) {
+        return bad_request(message);
+    }
+    match state
+        .app_manager
+        .set_environment(host.into_inner(), request.env)
+        .await
+    {
+        Ok(environment) => HttpResponse::Ok().json(environment),
+        Err(error) => error_response(&error),
     }
 }
 
@@ -658,6 +733,31 @@ fn bad_request(message: &'static str) -> HttpResponse {
     })
 }
 
+/// Checks names and values before they reach Docker. Names follow the portable
+/// shell rule, so every saved variable can be exported by a process manager.
+fn validate_env(env: &BTreeMap<String, String>) -> Result<(), &'static str> {
+    if env.keys().any(|name| !valid_env_name(name)) {
+        return Err(
+            "environment variable names must start with a letter or underscore and contain only letters, digits, and underscores",
+        );
+    }
+    if env.values().any(|value| value.contains('\0')) {
+        return Err("environment variable values must not contain NUL bytes");
+    }
+    Ok(())
+}
+
+fn valid_env_name(name: &str) -> bool {
+    name.len() <= 128
+        && name
+            .as_bytes()
+            .first()
+            .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
 fn error_response(error: &OnceError) -> HttpResponse {
     match error {
         OnceError::HostConflict(_) => HttpResponse::Conflict().json(ErrorResponse {
@@ -670,6 +770,12 @@ fn error_response(error: &OnceError) -> HttpResponse {
             error: ErrorDetail {
                 code: "application_state_conflict",
                 message: "the application is not in a state for this operation",
+            },
+        }),
+        OnceError::ReservedEnvironment(_) => HttpResponse::BadRequest().json(ErrorResponse {
+            error: ErrorDetail {
+                code: "reserved_environment",
+                message: "this environment variable is managed by Ino",
             },
         }),
         OnceError::ServerProtected => HttpResponse::Conflict().json(ErrorResponse {
@@ -733,19 +839,26 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::{
+        collections::BTreeMap,
+        sync::{Arc, Mutex},
+    };
 
     use actix_web::{App, http::StatusCode, test as actix_test, web};
 
     use super::{
-        ApiState, AppManager, AppsFuture, DeployFuture, DeploySettings, ExecFuture, ExecResponse,
-        LogsFuture, LogsResponse, RemoveFuture, SettingsPatch, UpdateFuture, UpdateRequest,
-        configure_app, error_response, health,
+        ApiState, AppManager, AppsFuture, DeployFuture, DeploySettings, DetailFuture, EnvFuture,
+        ExecFuture, ExecResponse, LogsFuture, LogsResponse, RemoveFuture, SettingsPatch,
+        UpdateFuture, UpdateRequest, configure_app, error_response, health, valid_env_name,
+        validate_env,
     };
     use crate::commands::once::{
         cli::SettingsFlags,
         error::OnceError,
-        model::{AppSummary, BackupSettings, ContainerResources, RegistrySettings, SmtpSettings},
+        model::{
+            AppDetail, AppEnvironment, AppSummary, BackupSettings, ContainerResources,
+            RegistrySettings, RegistrySummary, SmtpSettings, SmtpSummary,
+        },
     };
 
     struct MockAppManager {
@@ -773,6 +886,53 @@ mod tests {
             Box::pin(async move { Ok(self.apps.clone()) })
         }
 
+        fn detail(&self, host: String) -> DetailFuture<'_> {
+            let summary = self.summary(host, true);
+            Box::pin(async move {
+                Ok(AppDetail {
+                    summary,
+                    disable_tls: false,
+                    auto_update: true,
+                    resources: ContainerResources {
+                        cpus: 1,
+                        memory_mb: 256,
+                    },
+                    backup: BackupSettings::default(),
+                    smtp: SmtpSummary {
+                        server: "smtp.example.test".into(),
+                        port: "587".into(),
+                        username: "mailer".into(),
+                        from: "from@example.test".into(),
+                    },
+                    registry: RegistrySummary {
+                        host: "docker.io".into(),
+                        username: "registry-user".into(),
+                    },
+                })
+            })
+        }
+
+        fn environment(&self, _host: String) -> EnvFuture<'_> {
+            Box::pin(async {
+                Ok(AppEnvironment {
+                    env: BTreeMap::from([("MODE".into(), "test".into())]),
+                    reserved: vec!["SECRET_KEY_BASE", "PORT"],
+                })
+            })
+        }
+
+        fn set_environment(&self, _host: String, env: BTreeMap<String, String>) -> EnvFuture<'_> {
+            Box::pin(async move {
+                if env.contains_key("PORT") {
+                    return Err(OnceError::ReservedEnvironment("PORT".into()));
+                }
+                Ok(AppEnvironment {
+                    env,
+                    reserved: vec!["SECRET_KEY_BASE", "PORT"],
+                })
+            })
+        }
+
         fn deploy(&self, image: String, flags: SettingsFlags) -> DeployFuture<'_> {
             Box::pin(async move {
                 Ok(AppSummary {
@@ -781,6 +941,7 @@ mod tests {
                     image,
                     running: true,
                     url: Some("http://new.example.test".into()),
+                    is_server: false,
                 })
             })
         }
@@ -795,6 +956,7 @@ mod tests {
                         .unwrap_or_else(|| "example.test/writer:v1".into()),
                     running: true,
                     url: Some("https://writer.example.test".into()),
+                    is_server: false,
                 })
             })
         }
@@ -853,6 +1015,7 @@ mod tests {
                     image: "example.test/writer:v1".into(),
                     running: true,
                     url: Some("https://writer.example.test".into()),
+                    is_server: false,
                 }],
                 removed_data: removed_data.clone(),
                 requested_tails: requested_tails.clone(),
@@ -1017,6 +1180,7 @@ mod tests {
         assert_eq!(body[0]["host"], "writer.example.test");
         assert_eq!(body[0]["image"], "example.test/writer:v1");
         assert_eq!(body[0]["running"], true);
+        assert_eq!(body[0]["isServer"], false);
         assert!(body[0].get("env").is_none());
         assert!(body[0].get("registry").is_none());
         assert!(!body.to_string().contains("test-secret"));
@@ -1176,6 +1340,133 @@ mod tests {
         .await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(*requested_tails.lock().unwrap(), [500, 100]);
+    }
+
+    #[test]
+    fn validates_environment_names_and_values_before_docker_sees_them() {
+        assert!(valid_env_name("DATABASE_URL"));
+        assert!(valid_env_name("_private2"));
+        assert!(!valid_env_name("2FA_SECRET"));
+        assert!(!valid_env_name("BAD-NAME"));
+        assert!(!valid_env_name("KEY=VALUE"));
+        assert!(!valid_env_name(""));
+
+        let valid = BTreeMap::from([("MODE".to_owned(), "a value with spaces".to_owned())]);
+        assert!(validate_env(&valid).is_ok());
+        let nul_value = BTreeMap::from([("MODE".to_owned(), "a\0b".to_owned())]);
+        assert!(validate_env(&nul_value).is_err());
+        let bad_name = BTreeMap::from([("BAD NAME".to_owned(), "x".to_owned())]);
+        assert!(validate_env(&bad_name).is_err());
+    }
+
+    #[actix_web::test]
+    async fn environment_routes_replace_custom_variables_and_reject_bad_names() {
+        let (state, _removed_data, _requested_tails) = api_state();
+        let app = actix_test::init_service(
+            App::new()
+                .app_data(web::Data::new(state))
+                .configure(configure_app),
+        )
+        .await;
+
+        let response = actix_test::call_service(
+            &app,
+            actix_test::TestRequest::get()
+                .uri("/api/v1/apps/writer.example.test/env")
+                .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let response = actix_test::call_service(
+            &app,
+            actix_test::TestRequest::get()
+                .uri("/api/v1/apps/writer.example.test/env")
+                .insert_header(("Authorization", "Bearer test-secret"))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let environment: serde_json::Value = actix_test::read_body_json(response).await;
+        assert_eq!(environment["env"]["MODE"], "test");
+        assert!(
+            environment["reserved"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("PORT"))
+        );
+
+        let response = actix_test::call_service(
+            &app,
+            actix_test::TestRequest::put()
+                .uri("/api/v1/apps/writer.example.test/env")
+                .insert_header(("Authorization", "Bearer test-secret"))
+                .set_json(serde_json::json!({
+                    "env": {"MODE": "production", "API_TOKEN": "abc"}
+                }))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let saved: serde_json::Value = actix_test::read_body_json(response).await;
+        assert_eq!(saved["env"]["API_TOKEN"], "abc");
+
+        for body in [
+            serde_json::json!({"env": {"BAD-NAME": "x"}}),
+            serde_json::json!({"env": {"MODE": "a\u{0}b"}}),
+        ] {
+            let response = actix_test::call_service(
+                &app,
+                actix_test::TestRequest::put()
+                    .uri("/api/v1/apps/writer.example.test/env")
+                    .insert_header(("Authorization", "Bearer test-secret"))
+                    .set_json(body)
+                    .to_request(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let body = actix_test::read_body(response).await;
+            assert!(
+                String::from_utf8(body.to_vec())
+                    .unwrap()
+                    .contains("invalid_request")
+            );
+        }
+
+        let response = actix_test::call_service(
+            &app,
+            actix_test::TestRequest::put()
+                .uri("/api/v1/apps/writer.example.test/env")
+                .insert_header(("Authorization", "Bearer test-secret"))
+                .set_json(serde_json::json!({"env": {"PORT": "8080"}}))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = actix_test::read_body(response).await;
+        assert!(
+            String::from_utf8(body.to_vec())
+                .unwrap()
+                .contains("reserved_environment")
+        );
+
+        let response = actix_test::call_service(
+            &app,
+            actix_test::TestRequest::get()
+                .uri("/api/v1/apps/writer.example.test")
+                .insert_header(("Authorization", "Bearer test-secret"))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let detail: serde_json::Value = actix_test::read_body_json(response).await;
+        assert_eq!(detail["host"], "writer.example.test");
+        assert_eq!(detail["isServer"], false);
+        assert_eq!(detail["disableTLS"], false);
+        assert_eq!(detail["resources"]["memoryMB"], 256);
+        assert_eq!(detail["registry"]["username"], "registry-user");
+        assert!(detail["registry"].get("password").is_none());
+        assert!(detail["smtp"].get("password").is_none());
     }
 
     #[cfg(feature = "docker-tests")]

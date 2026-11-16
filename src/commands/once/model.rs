@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +14,36 @@ pub const ONCE_LABEL: &str = "once";
 pub const SERVER_LABEL: &str = "ino.server";
 pub const SERVER_APP_NAME: &str = "ino-server";
 
+/// Variables Once derives from app settings. The environment API never sets them.
+const ONCE_MANAGED_ENV: &[&str] = &[
+    "SECRET_KEY_BASE",
+    "VAPID_PUBLIC_KEY",
+    "VAPID_PRIVATE_KEY",
+    "DISABLE_SSL",
+    "NUM_CPUS",
+    "BASE_URL",
+    "SMTP_ADDRESS",
+    "SMTP_PORT",
+    "SMTP_USERNAME",
+    "SMTP_PASSWORD",
+    "MAILER_FROM_ADDRESS",
+];
+
+/// Variables the Ino server keeps for its own runtime, reserved on the server app only.
+const SERVER_MANAGED_ENV: &[&str] = &["PORT"];
+
+pub fn is_reserved_env(name: &str, is_server: bool) -> bool {
+    ONCE_MANAGED_ENV.contains(&name) || (is_server && SERVER_MANAGED_ENV.contains(&name))
+}
+
+pub fn reserved_env_names(is_server: bool) -> Vec<&'static str> {
+    let mut names = ONCE_MANAGED_ENV.to_vec();
+    if is_server {
+        names.extend_from_slice(SERVER_MANAGED_ENV);
+    }
+    names
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSummary {
@@ -22,6 +52,45 @@ pub struct AppSummary {
     pub image: String,
     pub running: bool,
     pub url: Option<String>,
+    pub is_server: bool,
+}
+
+/// Non-secret settings of one app. Passwords and Once keys are never included.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppDetail {
+    #[serde(flatten)]
+    pub summary: AppSummary,
+    #[serde(rename = "disableTLS")]
+    pub disable_tls: bool,
+    pub auto_update: bool,
+    pub resources: ContainerResources,
+    pub backup: BackupSettings,
+    pub smtp: SmtpSummary,
+    pub registry: RegistrySummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmtpSummary {
+    pub server: String,
+    pub port: String,
+    pub username: String,
+    pub from: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistrySummary {
+    pub host: String,
+    pub username: String,
+}
+
+/// The user-owned environment of one app and the names Ino reserves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AppEnvironment {
+    pub env: BTreeMap<String, String>,
+    pub reserved: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +179,22 @@ impl AppSettings {
                 .map(|(key, value)| format!("{key}={value}")),
         );
         env
+    }
+
+    /// The user-owned variables, leaving out names reserved for this kind of app.
+    pub fn custom_env(&self, is_server: bool) -> BTreeMap<String, String> {
+        self.env_vars
+            .iter()
+            .filter(|(key, _)| !is_reserved_env(key, is_server))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect()
+    }
+
+    /// Replaces the user-owned variables. Reserved entries are kept as they are.
+    pub fn replace_custom_env(&mut self, env: &BTreeMap<String, String>, is_server: bool) {
+        self.env_vars
+            .retain(|key, _| is_reserved_env(key, is_server));
+        self.env_vars.extend(env.clone());
     }
 }
 
@@ -398,6 +483,31 @@ mod tests {
                 .iter()
                 .any(|entry| entry == "BASE_URL=https://books.example.test:8443")
         );
+    }
+
+    #[test]
+    fn custom_environment_hides_reserved_names_and_replace_keeps_them() {
+        let mut settings = super::AppSettings {
+            env_vars: std::collections::HashMap::from([
+                ("SECRET_KEY_BASE".into(), "once-secret".into()),
+                ("PORT".into(), "8080".into()),
+                ("MODE".into(), "old".into()),
+            ]),
+            ..Default::default()
+        };
+
+        let custom = settings.custom_env(true);
+        assert_eq!(custom.len(), 1);
+        assert_eq!(custom["MODE"], "old");
+        assert_eq!(settings.custom_env(false).len(), 2);
+
+        let replacement = std::collections::BTreeMap::from([("NEW".into(), "1".into())]);
+        settings.replace_custom_env(&replacement, true);
+        assert_eq!(settings.env_vars.len(), 3);
+        assert_eq!(settings.env_vars["SECRET_KEY_BASE"], "once-secret");
+        assert_eq!(settings.env_vars["PORT"], "8080");
+        assert_eq!(settings.env_vars["NEW"], "1");
+        assert!(!settings.env_vars.contains_key("MODE"));
     }
 
     #[test]

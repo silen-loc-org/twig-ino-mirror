@@ -181,9 +181,11 @@ socket only into the server app and reconciles HTTPS routing through the
 existing Once proxy. `/up`, authenticated refreshed app summaries,
 `POST /api/v1/apps` deployment, and `PATCH /api/v1/apps/{host}` updates are
 available; start, stop, restart, safe removal, non-interactive exec, and bounded
-logs are also available. Release-triggered updates run after the normal image
-push when both opt-in labels are present. See
-[`docs/once-server.md`](docs/once-server.md).
+logs are also available. Each app's environment variables can be read and
+replaced through `/api/v1/apps/{host}/env`. Release-triggered updates run after
+the normal image push when both opt-in labels are present. Run
+`ino once server ui --server https://ino.example.com` to manage the apps in a
+local browser page. See [`docs/once-server.md`](docs/once-server.md).
 
 For an app image to deploy after release, add both `ino.deploy.server` and
 `ino.deploy.host` Dockerfile labels and provide `INO_API_KEY` only in the local

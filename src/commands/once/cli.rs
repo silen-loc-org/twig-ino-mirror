@@ -72,6 +72,21 @@ pub enum ServerCommand {
     Setup(ServerSetupArgs),
     /// Run the server inside its Once-managed container
     Serve,
+    /// Open a local console for managing apps on a remote Ino server
+    Ui(ServerUiArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ServerUiArgs {
+    /// Origin of the Ino server, such as <https://ino.example.com>
+    #[arg(long)]
+    pub server: String,
+    /// Local port for the console, served on 127.0.0.1
+    #[arg(long, default_value_t = 7878)]
+    pub port: u16,
+    /// Print the console address without opening a browser
+    #[arg(long)]
+    pub no_open: bool,
 }
 
 #[derive(Debug, Args)]

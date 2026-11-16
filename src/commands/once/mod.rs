@@ -11,6 +11,7 @@ mod proxy;
 mod remote;
 mod server;
 mod settings;
+mod ui;
 mod updater;
 
 use std::{error::Error, sync::Arc};
@@ -31,6 +32,11 @@ pub fn run(cli: OnceCli) -> Result<(), Box<dyn Error>> {
             actix_web::rt::System::new()
                 .block_on(server::serve(namespace))
                 .map_err(|error| OnceError::context("starting the Ino management server", error))?;
+        }
+        Some(OnceCommand::Server {
+            command: ServerCommand::Ui(args),
+        }) => {
+            ui::run(args)?;
         }
         Some(OnceCommand::Version) => {
             println!(
@@ -110,6 +116,9 @@ pub fn run(cli: OnceCli) -> Result<(), Box<dyn Error>> {
                     OnceCommand::Server {
                         command: ServerCommand::Serve,
                     } => unreachable!("handled before Tokio runtime creation"),
+                    OnceCommand::Server {
+                        command: ServerCommand::Ui(_),
+                    } => unreachable!("handled before Docker setup"),
                 }
                 Ok::<(), OnceError>(())
             });
@@ -198,6 +207,9 @@ fn command_context(command: &OnceCommand) -> String {
         OnceCommand::Server {
             command: ServerCommand::Serve,
         } => "starting the Ino management server".into(),
+        OnceCommand::Server {
+            command: ServerCommand::Ui(args),
+        } => format!("starting the Ino console for {:?}", args.server),
         OnceCommand::Remote {
             command: RemoteCommand::Create,
         } => "creating the remote app".into(),

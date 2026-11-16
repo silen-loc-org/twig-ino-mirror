@@ -11,6 +11,7 @@ pub enum OnceError {
     HostConflict(String),
     ServerProtected,
     ApplicationNotRunning(String),
+    ReservedEnvironment(String),
     CommandExit(i32),
     Io(String),
     InvalidBackup(String),
@@ -37,6 +38,10 @@ impl fmt::Display for OnceError {
             Self::ApplicationNotRunning(host) => {
                 write!(formatter, "application at host {host:?} is not running")
             }
+            Self::ReservedEnvironment(name) => write!(
+                formatter,
+                "environment variable {name} is managed by Ino and cannot be set"
+            ),
             Self::CommandExit(code) => write!(formatter, "command exited with status {code}"),
             Self::Io(message) => write!(formatter, "I/O: {message}"),
             Self::InvalidBackup(message) => write!(formatter, "invalid backup archive: {message}"),

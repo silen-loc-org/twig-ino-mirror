@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="robots" content="noindex" />
+    <title>Ino · your apps</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/assets/app.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <header class="masthead">
+        <div class="brand">
+          <span class="sigil" aria-hidden="true"></span>
+          <div>
+            <h1>Ino</h1>
+            <p class="tagline" id="server-line">Connecting to your server…</p>
+          </div>
+        </div>
+        <div class="masthead-actions">
+          <span class="link-state" id="link-state" data-state="connecting" role="status">
+            <span class="dot" aria-hidden="true"></span>
+            <span id="link-text">Connecting</span>
+          </span>
+          <button class="btn ghost" id="refresh-btn" type="button" title="Refresh (r)">Refresh</button>
+          <button class="btn primary" id="new-app-btn" type="button" title="New app (n)">New app</button>
+        </div>
+      </header>
+
+      <main class="layout">
+        <section class="rail" aria-label="Apps">
+          <div class="rail-tools">
+            <label class="search">
+              <span class="visually-hidden">Search apps</span>
+              <input id="search" type="search" placeholder="Search by name or host" autocomplete="off" spellcheck="false" />
+              <kbd aria-hidden="true">/</kbd>
+            </label>
+            <div class="chips" role="group" aria-label="Filter apps">
+              <button class="chip" type="button" data-filter="all" aria-pressed="true">All <span class="count" id="count-all">0</span></button>
+              <button class="chip" type="button" data-filter="running" aria-pressed="false">Running <span class="count" id="count-running">0</span></button>
+              <button class="chip" type="button" data-filter="stopped" aria-pressed="false">Stopped <span class="count" id="count-stopped">0</span></button>
+            </div>
+          </div>
+          <ul class="app-list" id="app-list"></ul>
+          <p class="rail-empty" id="rail-empty" hidden></p>
+        </section>
+
+        <section class="stage" id="stage">
+          <div class="welcome" id="welcome">
+            <span class="welcome-mark" aria-hidden="true"></span>
+            <h2>Pick an app to tend to it</h2>
+            <p>Environment variables, logs, settings and a small console live beside each app. Nothing leaves this machine except calls to your Ino server.</p>
+          </div>
+
+          <article class="detail" id="detail" hidden>
+            <header class="detail-head">
+              <div class="detail-title">
+                <p class="eyebrow" id="detail-eyebrow">App</p>
+                <h2 id="detail-name"></h2>
+                <a class="detail-url" id="detail-url" target="_blank" rel="noreferrer noopener"></a>
+              </div>
+              <span class="status" id="detail-status"></span>
+            </header>
+
+            <nav class="tabs" role="tablist" aria-label="Sections">
+              <button class="tab" role="tab" type="button" data-tab="env" aria-selected="true">Environment</button>
+              <button class="tab" role="tab" type="button" data-tab="overview" aria-selected="false">Overview</button>
+              <button class="tab" role="tab" type="button" data-tab="logs" aria-selected="false">Logs</button>
+              <button class="tab" role="tab" type="button" data-tab="console" aria-selected="false">Console</button>
+              <button class="tab" role="tab" type="button" data-tab="settings" aria-selected="false">Settings</button>
+            </nav>
+
+            <div class="panel" id="panel" role="tabpanel"></div>
+          </article>
+        </section>
+      </main>
+    </div>
+
+    <dialog class="sheet" id="new-app-dialog" aria-labelledby="new-app-title">
+      <form class="sheet-form" id="new-app-form" method="dialog">
+        <header>
+          <p class="eyebrow">Deploy</p>
+          <h2 id="new-app-title">Plant a new app</h2>
+          <p class="muted">Ino pulls the image, starts it, and checks its health before routing traffic.</p>
+        </header>
+        <label class="field">
+          <span>Image</span>
+          <input name="image" required placeholder="registry.example.com/team/app:1.0.0" autocomplete="off" spellcheck="false" />
+        </label>
+        <label class="field">
+          <span>Hostname</span>
+          <input name="host" required placeholder="app.example.com" autocomplete="off" spellcheck="false" />
+        </label>
+        <label class="field">
+          <span>Environment <small>optional · one NAME=value per line</small></span>
+          <textarea name="env" rows="5" placeholder="RAILS_ENV=production&#10;SECRET_TOKEN=…" spellcheck="false"></textarea>
+        </label>
+        <div class="toggles">
+          <label class="toggle"><input type="checkbox" name="tls" checked /> <span>Serve over HTTPS</span></label>
+          <label class="toggle"><input type="checkbox" name="autoUpdate" /> <span>Update when the image changes</span></label>
+        </div>
+        <footer class="sheet-actions">
+          <button class="btn ghost" type="button" data-close>Cancel</button>
+          <button class="btn primary" type="submit" id="new-app-submit">Deploy</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <dialog class="sheet narrow" id="confirm-dialog" aria-labelledby="confirm-title">
+      <form class="sheet-form" id="confirm-form" method="dialog">
+        <header>
+          <p class="eyebrow">Remove</p>
+          <h2 id="confirm-title">Remove this app?</h2>
+          <p class="muted" id="confirm-body"></p>
+        </header>
+        <label class="field">
+          <span>Type the hostname to confirm</span>
+          <input name="confirm" autocomplete="off" spellcheck="false" />
+        </label>
+        <label class="toggle"><input type="checkbox" name="removeData" /> <span>Also delete its stored data</span></label>
+        <footer class="sheet-actions">
+          <button class="btn ghost" type="button" data-close>Keep it</button>
+          <button class="btn danger" type="submit" id="confirm-submit" disabled>Remove app</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <div class="toasts" id="toasts" aria-live="polite"></div>
+    <script src="/assets/app.js"></script>
+  </body>
+</html>

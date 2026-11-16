@@ -1,7 +1,7 @@
 use std::io::IsTerminal;
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     time::{Duration, Instant},
 };
 
@@ -15,10 +15,16 @@ use super::{
     backup,
     cli::{KeysResetArgs, KeysSetArgs, SettingsFlags, UpdateArgs},
     error::OnceError,
-    model::{AppSummary, Keys, ONCE_LABEL, SERVER_APP_NAME, SERVER_LABEL},
+    model::{
+        AppDetail, AppEnvironment, AppSummary, Keys, ONCE_LABEL, RegistrySummary, SERVER_APP_NAME,
+        SERVER_LABEL, SmtpSummary, is_reserved_env, reserved_env_names,
+    },
     namespace::{Application, Namespace},
     proxy,
 };
+
+#[cfg(all(test, feature = "docker-tests"))]
+mod docker_tests;
 
 fn application<'a>(
     namespace: &'a Namespace,
@@ -71,7 +77,38 @@ fn app_summary(
         image: app.settings.image.clone(),
         running: app.running,
         url: (!url.is_empty()).then_some(url),
+        is_server: app.is_server,
     }
+}
+
+pub fn app_detail(namespace: &Namespace, host: &str) -> Result<AppDetail, OnceError> {
+    let app = application(namespace, host)?;
+    let settings = &app.settings;
+    Ok(AppDetail {
+        summary: app_summary(app, namespace.proxy_settings.as_ref()),
+        disable_tls: settings.disable_tls,
+        auto_update: settings.auto_update,
+        resources: settings.resources.clone(),
+        backup: settings.backup.clone(),
+        smtp: SmtpSummary {
+            server: settings.smtp.server.clone(),
+            port: settings.smtp.port.clone(),
+            username: settings.smtp.username.clone(),
+            from: settings.smtp.from.clone(),
+        },
+        registry: RegistrySummary {
+            host: settings.registry.host.clone(),
+            username: settings.registry.username.clone(),
+        },
+    })
+}
+
+pub fn app_environment(namespace: &Namespace, host: &str) -> Result<AppEnvironment, OnceError> {
+    let app = application(namespace, host)?;
+    Ok(AppEnvironment {
+        env: app.settings.custom_env(app.is_server),
+        reserved: reserved_env_names(app.is_server),
+    })
 }
 
 pub async fn start(namespace: &Namespace, host: &str) -> Result<(), OnceError> {
@@ -620,20 +657,10 @@ async fn update_inner(
     let mut settings = args
         .settings
         .apply_changes(&previous.settings, args.image.as_deref())?;
-    let server_runtime = if previous.is_server {
+    if previous.is_server {
         settings.auto_update = false;
-        let key = namespace
-            .engine
-            .container_environment(&previous.container_id)
-            .await?
-            .into_iter()
-            .find_map(|entry| entry.strip_prefix("INO_API_KEY=").map(str::to_owned))
-            .filter(|key| !key.is_empty())
-            .ok_or_else(|| OnceError::Io("server runtime API key is unavailable".into()))?;
-        Some(ServerRuntime { api_key: key })
-    } else {
-        None
-    };
+    }
+    let server_runtime = server_runtime_for(namespace, &previous).await?;
     if namespace.applications.iter().any(|app| {
         app.settings.host == settings.host && app.settings.name != previous.settings.name
     }) {
@@ -674,6 +701,50 @@ async fn update_inner(
         let _ = proxy::save_state(namespace, &state).await;
     }
     result
+}
+
+/// Replaces the user-owned environment of a running app and redeploys it from its
+/// current image. Reserved names are kept, and the image is not pulled again.
+pub async fn set_env_api(
+    namespace: &mut Namespace,
+    host: &str,
+    env: &BTreeMap<String, String>,
+) -> Result<(), OnceError> {
+    let previous = application(namespace, host)?.clone();
+    if !previous.running {
+        return Err(OnceError::ApplicationNotRunning(host.to_owned()));
+    }
+    if let Some(name) = env
+        .keys()
+        .find(|name| is_reserved_env(name, previous.is_server))
+    {
+        return Err(OnceError::ReservedEnvironment(name.clone()));
+    }
+    namespace.setup().await?;
+    let mut settings = previous.settings.clone();
+    settings.replace_custom_env(env, previous.is_server);
+    let server_runtime = server_runtime_for(namespace, &previous).await?;
+    let volume_name = format!("{}-app-{}", namespace.name, settings.name);
+    let volume_created = namespace
+        .engine
+        .ensure_volume(
+            &volume_name,
+            HashMap::from([(
+                ONCE_LABEL.to_owned(),
+                serde_json::to_string(&settings.keys)?,
+            )]),
+        )
+        .await?;
+    deploy_with_volume(
+        namespace,
+        settings,
+        volume_name,
+        volume_created,
+        Some(previous),
+        None,
+        server_runtime,
+    )
+    .await
 }
 
 pub async fn auto_update(namespace: &mut Namespace, app_name: &str) -> Result<bool, OnceError> {
@@ -949,6 +1020,26 @@ fn app_container_config(
 
 struct ServerRuntime {
     api_key: String,
+}
+
+/// The server app keeps its API key in the container environment rather than in
+/// settings, so a replacement container must be given the key again.
+async fn server_runtime_for(
+    namespace: &Namespace,
+    app: &Application,
+) -> Result<Option<ServerRuntime>, OnceError> {
+    if !app.is_server {
+        return Ok(None);
+    }
+    let key = namespace
+        .engine
+        .container_environment(&app.container_id)
+        .await?
+        .into_iter()
+        .find_map(|entry| entry.strip_prefix("INO_API_KEY=").map(str::to_owned))
+        .filter(|key| !key.is_empty())
+        .ok_or_else(|| OnceError::Io("server runtime API key is unavailable".into()))?;
+    Ok(Some(ServerRuntime { api_key: key }))
 }
 
 fn image_name(image: &str) -> String {

@@ -69,7 +69,7 @@ fn read_deployment() -> Result<(String, DeploymentTarget), Box<dyn Error>> {
     Ok((metadata.remote, target))
 }
 
-fn read_api_key() -> Result<String, Box<dyn Error>> {
+pub(super) fn read_api_key() -> Result<String, Box<dyn Error>> {
     if let Some(key) = std::env::var("INO_API_KEY")
         .ok()
         .filter(|key| !key.is_empty())

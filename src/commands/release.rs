@@ -293,7 +293,7 @@ fn dockerfile_labels(dockerfile: &str) -> HashMap<String, String> {
     labels
 }
 
-fn parse_deployment_server(value: &str) -> Result<reqwest::Url, Box<dyn Error>> {
+pub(crate) fn parse_deployment_server(value: &str) -> Result<reqwest::Url, Box<dyn Error>> {
     let mut url = reqwest::Url::parse(value)?;
     let host = url
         .host_str()
