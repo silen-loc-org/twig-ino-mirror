@@ -5,6 +5,7 @@ use crate::error::ContextError;
 use super::{
     binaries,
     new::{self, Bump, ProjectKind},
+    progress::{self, Spinner},
 };
 use serde::Deserialize;
 
@@ -151,6 +152,7 @@ pub fn run_release(requested_bump: Bump, action: &DeployAction) -> Result<(), Bo
         update_lockfile_package_version(&version)?;
     }
     if let Some(image) = &docker_image {
+        progress::step(&format!("Building and pushing {image}:{version}"));
         build_and_push_image(image, &version)?;
     }
     if let Some(upload) = &upload {
@@ -158,6 +160,7 @@ pub fn run_release(requested_bump: Bump, action: &DeployAction) -> Result<(), Bo
     }
     stage_release_files()?;
     commit_release(&version)?;
+    progress::step("Pushing release commit");
     run_command("git", &["push"])?;
 
     if let (Some(deployment), Some(remote)) = (&deployment, &docker_image) {
@@ -407,6 +410,7 @@ pub async fn create_app(
     image: &str,
     env: &HashMap<String, String>,
 ) -> Result<(), Box<dyn Error>> {
+    let _spinner = Spinner::start(format!("Creating {} on {}", target.host, target.server));
     let response = client
         .post(application_collection_endpoint(&target.server)?)
         .bearer_auth(api_key)
@@ -433,13 +437,16 @@ pub async fn update_deployment(
     api_key: &str,
     image: &str,
 ) -> Result<(), Box<dyn Error>> {
-    let response = client
-        .patch(application_endpoint(&target.server, &target.host)?)
-        .bearer_auth(api_key)
-        .timeout(Duration::from_secs(130))
-        .json(&serde_json::json!({"image": image}))
-        .send()
-        .await;
+    let response = {
+        let _spinner = Spinner::start(format!("Updating {}", target.host));
+        client
+            .patch(application_endpoint(&target.server, &target.host)?)
+            .bearer_auth(api_key)
+            .timeout(Duration::from_secs(130))
+            .json(&serde_json::json!({"image": image}))
+            .send()
+            .await
+    };
 
     match response {
         Ok(response) if response.status().is_success() => Ok(()),
@@ -459,6 +466,7 @@ async fn confirm_deployment(
     image: &str,
 ) -> Result<(), Box<dyn Error>> {
     let endpoint = application_collection_endpoint(&target.server)?;
+    let _spinner = Spinner::start(format!("Waiting for {} to run {image}", target.host));
     let deadline = tokio::time::Instant::now() + Duration::from_mins(2);
     loop {
         if let Ok(response) = client

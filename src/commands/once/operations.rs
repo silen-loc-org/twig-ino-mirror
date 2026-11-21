@@ -11,6 +11,8 @@ use bollard::models::{
 };
 use rand::{Rng, distributions::Alphanumeric, thread_rng};
 
+use crate::commands::progress::Spinner;
+
 use super::{
     backup,
     cli::{KeysResetArgs, KeysSetArgs, SettingsFlags, UpdateArgs},
@@ -125,6 +127,7 @@ async fn start_inner(
     print_result: bool,
 ) -> Result<(), OnceError> {
     let app = application(namespace, host)?;
+    let _spinner = print_result.then(|| Spinner::start(format!("Starting {host}")));
     namespace.engine.start_container(&app.container_id).await?;
     if print_result {
         println!("Started {host}");
@@ -146,6 +149,7 @@ async fn stop_inner(
     print_result: bool,
 ) -> Result<(), OnceError> {
     let app = application(namespace, host)?;
+    let _spinner = print_result.then(|| Spinner::start(format!("Stopping {host}")));
     namespace.engine.stop_container(&app.container_id).await?;
     if print_result {
         println!("Stopped {host}");
@@ -168,7 +172,9 @@ pub async fn backup(
     filename: &std::path::Path,
 ) -> Result<(), OnceError> {
     let app = application(namespace, host)?;
+    let spinner = Spinner::start(format!("Backing up {host}"));
     let result = backup::create(namespace, app, filename).await;
+    drop(spinner);
     if let Ok(mut state) = proxy::load_state(namespace).await {
         let error = result.as_ref().err().map(ToString::to_string);
         state.record_backup(&app.settings.name, error.as_deref());
@@ -205,10 +211,13 @@ pub async fn restore(
         settings.keys.regenerate(true, true);
     }
     let registry = (!settings.registry.username.is_empty()).then_some(&settings.registry);
-    namespace
-        .engine
-        .pull_image_with_credentials(&settings.image, registry)
-        .await?;
+    {
+        let _spinner = Spinner::start(format!("Pulling {}", settings.image));
+        namespace
+            .engine
+            .pull_image_with_credentials(&settings.image, registry)
+            .await?;
+    }
 
     let volume_name = format!("{}-app-{}", namespace.name, settings.name);
     let volume_created = namespace
@@ -222,7 +231,9 @@ pub async fn restore(
         )
         .await?;
 
+    let spinner = Spinner::start(format!("Restoring data from {}", filename.display()));
     let populate = populate_volume(namespace, &settings, &volume_name, filename).await;
+    drop(spinner);
     if let Err(error) = populate {
         if volume_created {
             let _ = namespace.engine.remove_volume(&volume_name).await;
@@ -355,6 +366,7 @@ async fn remove_inner(
     print_result: bool,
 ) -> Result<(), OnceError> {
     let app = application(namespace, host)?.clone();
+    let _spinner = print_result.then(|| Spinner::start(format!("Removing {host}")));
     if namespace.proxy_settings.is_some() {
         proxy::remove(namespace, &app.settings.name).await?;
     }
@@ -393,6 +405,7 @@ pub async fn teardown(namespace: &mut Namespace, remove_data: bool) -> Result<()
         .iter()
         .map(|app| app.settings.name.clone())
         .collect::<Vec<_>>();
+    let _spinner = Spinner::start("Tearing down Ino namespace");
     let containers = namespace.engine.list_containers().await?;
     for app_name in &app_names {
         let prefix = format!("{}-app-{app_name}-", namespace.name);
@@ -532,10 +545,13 @@ async fn deploy_inner(
     let mut settings = flags.build_settings(name.clone(), image, host.clone())?;
     settings.keys.regenerate(true, true);
     let registry = (!settings.registry.username.is_empty()).then_some(&settings.registry);
-    namespace
-        .engine
-        .pull_image_with_credentials(image, registry)
-        .await?;
+    {
+        let _spinner = print_result.then(|| Spinner::start(format!("Pulling {image}")));
+        namespace
+            .engine
+            .pull_image_with_credentials(image, registry)
+            .await?;
+    }
 
     let volume_name = format!("{}-app-{name}", namespace.name);
     let legacy_volume_settings = serde_json::to_string(&settings.keys)?;
@@ -668,10 +684,13 @@ async fn update_inner(
     }
 
     let registry = (!settings.registry.username.is_empty()).then_some(&settings.registry);
-    namespace
-        .engine
-        .pull_image_with_credentials(&settings.image, registry)
-        .await?;
+    {
+        let _spinner = print_result.then(|| Spinner::start(format!("Pulling {}", settings.image)));
+        namespace
+            .engine
+            .pull_image_with_credentials(&settings.image, registry)
+            .await?;
+    }
     let volume_name = format!("{}-app-{}", namespace.name, settings.name);
     let volume_created = namespace
         .engine
@@ -901,6 +920,10 @@ async fn deploy_with_volume(
         is_server: server_runtime.is_some(),
     };
 
+    // Only the CLI passes an action. The API path must not write to the
+    // server's output.
+    let spinner =
+        action.map(|_| Spinner::start(format!("Starting {host} and waiting for it to respond")));
     let deployment = async {
         namespace.engine.start_container(&container_id).await?;
         if app.is_server {
@@ -913,6 +936,7 @@ async fn deploy_with_volume(
         verify_http(&app, namespace.proxy_settings.as_ref()).await
     }
     .await;
+    drop(spinner);
 
     if let Err(error) = deployment {
         if let Some(previous) = &previous {

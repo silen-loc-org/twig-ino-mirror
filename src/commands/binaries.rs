@@ -9,7 +9,7 @@ use std::{
 use reqwest::header::CONTENT_TYPE;
 use serde::Deserialize;
 
-use crate::error::ContextError;
+use crate::{commands::progress::Spinner, error::ContextError};
 
 /// Twig's binary registry accepts at most 512 MiB per asset.
 const MAX_BINARY_BYTES: u64 = 512 * 1024 * 1024;
@@ -188,6 +188,7 @@ impl Upload {
     ) -> Result<(), Box<dyn Error>> {
         let size = bytes.len();
         let url = binary_url(&self.settings.config, version, filename)?;
+        let spinner = Spinner::start(format!("Uploading {filename} ({size} bytes) to Twig"));
         let response = client
             .put(url)
             .bearer_auth(&self.token)
@@ -195,7 +196,9 @@ impl Upload {
             .body(bytes)
             .send()
             .await
-            .map_err(|error| ContextError::new(format!("uploading `{filename}` to Twig"), error))?;
+            .map_err(|error| ContextError::new(format!("uploading `{filename}` to Twig"), error));
+        drop(spinner);
+        let response = response?;
         let status = response.status();
         if status.is_success() {
             println!(
