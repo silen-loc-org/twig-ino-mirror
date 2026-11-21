@@ -143,9 +143,9 @@ pub fn run_release(requested_bump: Bump, action: &DeployAction) -> Result<(), Bo
         })?;
     }
 
-    // Bump both package version records before building. Cargo.lock is kept in
-    // the working tree for the locked image build but intentionally excluded
-    // from the release commit. Zig keeps its version only in build.zig.zon.
+    // Bump both package version records before building. Cargo.lock is part of
+    // the release commit so the tree is clean when the release finishes. Zig
+    // keeps its version only in build.zig.zon.
     update_manifest_version(project, &version)?;
     if project == ProjectKind::Rust {
         update_lockfile_package_version(&version)?;
@@ -156,8 +156,8 @@ pub fn run_release(requested_bump: Bump, action: &DeployAction) -> Result<(), Bo
     if let Some(upload) = &upload {
         upload.publish(&version)?;
     }
-    stage_release_files(project)?;
-    commit_release(project, &version)?;
+    stage_release_files()?;
+    commit_release(&version)?;
     run_command("git", &["push"])?;
 
     if let (Some(deployment), Some(remote)) = (&deployment, &docker_image) {
@@ -194,20 +194,13 @@ pub fn run_release(requested_bump: Bump, action: &DeployAction) -> Result<(), Bo
     Ok(())
 }
 
-fn stage_release_files(project: ProjectKind) -> Result<(), Box<dyn Error>> {
-    match project {
-        ProjectKind::Rust => run_command("git", &["add", "-A", "--", ".", ":(exclude)Cargo.lock"]),
-        ProjectKind::Zig => run_command("git", &["add", "-A"]),
-    }
+fn stage_release_files() -> Result<(), Box<dyn Error>> {
+    run_command("git", &["add", "-A"])
 }
 
-fn commit_release(project: ProjectKind, version: &str) -> Result<(), Box<dyn Error>> {
+fn commit_release(version: &str) -> Result<(), Box<dyn Error>> {
     let message = format!("chore: release {version}");
-    let mut arguments = vec!["commit", "-m", message.as_str()];
-    if project == ProjectKind::Rust {
-        arguments.extend(["--", ".", ":(exclude)Cargo.lock"]);
-    }
-    run_command("git", &arguments)
+    run_command("git", &["commit", "-m", message.as_str()])
 }
 
 pub fn parse_image_metadata(dockerfile: &str) -> Result<ImageMetadata, Box<dyn Error>> {
@@ -953,7 +946,7 @@ mod tests {
     }
 
     #[test]
-    fn release_commit_leaves_cargo_lock_modified_and_uncommitted() {
+    fn release_commit_includes_cargo_lock_and_leaves_tree_clean() {
         use std::{fs, process::Command};
 
         let repository = tempfile::tempdir().unwrap();
@@ -982,37 +975,22 @@ mod tests {
 
         fs::write(repository.path().join("README.md"), "after\n").unwrap();
         fs::write(repository.path().join("Cargo.lock"), "lock-after\n").unwrap();
+        assert!(git(&["add", "-A"]).status.success());
         assert!(
-            git(&["add", "-A", "--", ".", ":(exclude)Cargo.lock"])
+            git(&["commit", "--quiet", "-m", "release"])
                 .status
                 .success()
-        );
-        assert!(
-            git(&[
-                "commit",
-                "--quiet",
-                "-m",
-                "release",
-                "--",
-                ".",
-                ":(exclude)Cargo.lock",
-            ])
-            .status
-            .success()
         );
 
         let committed_lock = git(&["show", "HEAD:Cargo.lock"]);
         assert!(committed_lock.status.success());
         assert_eq!(
             String::from_utf8(committed_lock.stdout).unwrap(),
-            "lock-before\n"
+            "lock-after\n"
         );
-        let worktree_status = git(&["status", "--short", "--", "Cargo.lock"]);
+        let worktree_status = git(&["status", "--porcelain"]);
         assert!(worktree_status.status.success());
-        assert_eq!(
-            String::from_utf8(worktree_status.stdout).unwrap(),
-            " M Cargo.lock\n"
-        );
+        assert!(worktree_status.stdout.is_empty());
     }
 
     #[test]

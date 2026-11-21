@@ -41,11 +41,10 @@ authentication to that image's registry are then required. A git remote/current
 branch ready for `git push` is always required.
 
 The release command synchronizes the workspace version in `Cargo.lock` so the
-locked Docker build succeeds, but intentionally excludes `Cargo.lock` from the
-release commit. The updated lockfile remains modified locally; commit it
-separately if you want to persist it. The Docker build also resolves a stale
-lockfile inside its disposable builder before compiling with `--locked`, so a
-fresh checkout can build even before that local lockfile is committed.
+locked Docker build succeeds, and includes the updated lockfile in the release
+commit. A successful release leaves no uncommitted changes. The Docker build also
+resolves a stale lockfile inside its disposable builder before compiling with
+`--locked`, so a fresh checkout can build even before that lockfile is committed.
 
 #### Binary releases
 Add a `[package.metadata.ino.binaries]` section to `Cargo.toml` to publish
