@@ -62,71 +62,71 @@ pub fn run(cli: OnceCli) -> Result<(), Box<dyn Error>> {
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()?;
-            let result = runtime.block_on(async move {
-                let engine = Arc::new(DockerEngine::connect()?);
-                let mut namespace = namespace::Namespace::restore(engine, namespace).await?;
-                match command {
-                    OnceCommand::List => operations::list(&namespace),
-                    OnceCommand::Start(HostArgs { host }) => {
-                        operations::start(&namespace, &host).await?;
-                    }
-                    OnceCommand::Stop(HostArgs { host }) => {
-                        operations::stop(&namespace, &host).await?;
-                    }
-                    OnceCommand::Remove(RemoveArgs { host, remove_data }) => {
-                        operations::remove(&mut namespace, &host, remove_data).await?;
-                    }
-                    OnceCommand::Teardown(TeardownArgs { remove_data }) => {
-                        operations::teardown(&mut namespace, remove_data).await?;
-                    }
-                    OnceCommand::Exec(ExecArgs { host, command }) => {
-                        operations::exec(&namespace, &host, &command).await?;
-                    }
-                    OnceCommand::Deploy(DeployArgs { image, settings }) => {
-                        operations::deploy(&mut namespace, &image, &settings).await?;
-                    }
-                    OnceCommand::Backup(BackupArgs { host, filename }) => {
-                        operations::backup(&namespace, &host, &filename).await?;
-                    }
-                    OnceCommand::Restore(RestoreArgs { filename }) => {
-                        operations::restore(&mut namespace, &filename).await?;
-                    }
-                    OnceCommand::Update(args) => {
-                        operations::update(&mut namespace, &args.host, &args).await?;
-                    }
-                    OnceCommand::Keys {
-                        command: KeysCommand::Reset(args),
-                    } => {
-                        operations::reset_keys(&mut namespace, &args).await?;
-                    }
-                    OnceCommand::Keys {
-                        command: KeysCommand::Set(args),
-                    } => {
-                        operations::set_keys(&mut namespace, &args).await?;
-                    }
-                    OnceCommand::Remote { .. }
-                    | OnceCommand::Background { .. }
-                    | OnceCommand::SelfUpdate => {
-                        unreachable!("handled before Docker setup")
-                    }
-                    OnceCommand::Version => unreachable!("handled above"),
-                    OnceCommand::Server {
-                        command: ServerCommand::Setup(args),
-                    } => server::setup(&mut namespace, args).await?,
-                    OnceCommand::Server {
-                        command: ServerCommand::Serve,
-                    } => unreachable!("handled before Tokio runtime creation"),
-                    OnceCommand::Server {
-                        command: ServerCommand::Ui(_),
-                    } => unreachable!("handled before Docker setup"),
-                }
-                Ok::<(), OnceError>(())
-            });
+            let result = runtime.block_on(run_docker_command(namespace, command));
             result.map_err(|error| OnceError::context(context, error))?;
         }
         None => print_help(),
     }
 
+    Ok(())
+}
+
+async fn run_docker_command(namespace: String, command: OnceCommand) -> Result<(), OnceError> {
+    let engine = Arc::new(DockerEngine::connect()?);
+    let mut namespace = namespace::Namespace::restore(engine, namespace).await?;
+    match command {
+        OnceCommand::List => operations::list(&namespace),
+        OnceCommand::Start(HostArgs { host }) => {
+            operations::start(&namespace, &host).await?;
+        }
+        OnceCommand::Stop(HostArgs { host }) => {
+            operations::stop(&namespace, &host).await?;
+        }
+        OnceCommand::Remove(RemoveArgs { host, remove_data }) => {
+            operations::remove(&mut namespace, &host, remove_data).await?;
+        }
+        OnceCommand::Teardown(TeardownArgs { remove_data }) => {
+            operations::teardown(&mut namespace, remove_data).await?;
+        }
+        OnceCommand::Exec(ExecArgs { host, command }) => {
+            operations::exec(&namespace, &host, &command).await?;
+        }
+        OnceCommand::Deploy(DeployArgs { image, settings }) => {
+            operations::deploy(&mut namespace, &image, &settings).await?;
+        }
+        OnceCommand::Backup(BackupArgs { host, filename }) => {
+            operations::backup(&namespace, &host, &filename).await?;
+        }
+        OnceCommand::Restore(RestoreArgs { filename }) => {
+            operations::restore(&mut namespace, &filename).await?;
+        }
+        OnceCommand::Update(args) => {
+            operations::update(&mut namespace, &args.host, &args).await?;
+        }
+        OnceCommand::Keys {
+            command: KeysCommand::Reset(args),
+        } => {
+            operations::reset_keys(&mut namespace, &args).await?;
+        }
+        OnceCommand::Keys {
+            command: KeysCommand::Set(args),
+        } => {
+            operations::set_keys(&mut namespace, &args).await?;
+        }
+        OnceCommand::Remote { .. } | OnceCommand::Background { .. } | OnceCommand::SelfUpdate => {
+            unreachable!("handled before Docker setup")
+        }
+        OnceCommand::Version => unreachable!("handled above"),
+        OnceCommand::Server {
+            command: ServerCommand::Setup(args),
+        } => server::setup(&mut namespace, args).await?,
+        OnceCommand::Server {
+            command: ServerCommand::Serve,
+        } => unreachable!("handled before Tokio runtime creation"),
+        OnceCommand::Server {
+            command: ServerCommand::Ui(_),
+        } => unreachable!("handled before Docker setup"),
+    }
     Ok(())
 }
 

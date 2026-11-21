@@ -206,7 +206,7 @@ pub struct BackgroundRunArgs {
 pub struct KeysResetArgs {
     /// Application hostname
     pub host: String,
-    /// Regenerate SECRET_KEY_BASE
+    /// Regenerate `SECRET_KEY_BASE`
     #[arg(long)]
     pub secret_key_base: bool,
     /// Regenerate the VAPID key pair
@@ -218,7 +218,7 @@ pub struct KeysResetArgs {
 pub struct KeysSetArgs {
     /// Application hostname
     pub host: String,
-    /// New SECRET_KEY_BASE
+    /// New `SECRET_KEY_BASE`
     #[arg(long)]
     pub secret_key_base: Option<String>,
     /// New VAPID private key

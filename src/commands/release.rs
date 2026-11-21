@@ -151,20 +151,7 @@ pub fn run_release(requested_bump: Bump, action: &DeployAction) -> Result<(), Bo
         update_lockfile_package_version(&version)?;
     }
     if let Some(image) = &docker_image {
-        run_command(
-            "docker",
-            &[
-                "buildx",
-                "build",
-                "--provenance=false",
-                "--push",
-                "-t",
-                &format!("{image}:{version}"),
-                "-t",
-                &format!("{image}:latest"),
-                ".",
-            ],
-        )?;
+        build_and_push_image(image, &version)?;
     }
     if let Some(upload) = &upload {
         upload.publish(&version)?;
@@ -479,7 +466,7 @@ async fn confirm_deployment(
     image: &str,
 ) -> Result<(), Box<dyn Error>> {
     let endpoint = application_collection_endpoint(&target.server)?;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    let deadline = tokio::time::Instant::now() + Duration::from_mins(2);
     loop {
         if let Ok(response) = client
             .get(endpoint.clone())
@@ -805,6 +792,23 @@ fn lockfile_with_package_version(
         result.push('\n');
     }
     Ok(result)
+}
+
+fn build_and_push_image(image: &str, version: &str) -> Result<(), Box<dyn Error>> {
+    run_command(
+        "docker",
+        &[
+            "buildx",
+            "build",
+            "--provenance=false",
+            "--push",
+            "-t",
+            &format!("{image}:{version}"),
+            "-t",
+            &format!("{image}:latest"),
+            ".",
+        ],
+    )
 }
 
 fn run_command(program: &str, args: &[&str]) -> Result<(), Box<dyn Error>> {

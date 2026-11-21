@@ -56,7 +56,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     // Running `ino` with no subcommand is the convenient automatic release mode.
     match cli.command.unwrap_or(Commands::Auto) {
         Commands::New => commands::new::run()?,
-        Commands::Skill => commands::skill::run()?,
+        Commands::Skill => commands::skill::run(),
         Commands::Binaries => commands::binaries::run()?,
         Commands::Exec { command } => commands::exec::run(&command)?,
         Commands::Auto => commands::release::run(commands::new::Bump::Auto)?,

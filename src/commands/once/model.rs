@@ -144,7 +144,7 @@ impl AppSettings {
         });
         let mut url = format!("{scheme}://{}", self.host);
         if configured_port != 0 && configured_port != default_port {
-            url.push_str(&format!(":{configured_port}"));
+            url = format!("{url}:{configured_port}");
         }
         Some(url)
     }
@@ -254,6 +254,8 @@ pub struct RegistrySettings {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+// The field names mirror the persisted `httpPort`, `httpsPort` and `metricsPort` keys.
+#[allow(clippy::struct_field_names)]
 pub struct ProxySettings {
     #[serde(default)]
     pub http_port: u16,
@@ -350,8 +352,9 @@ fn result_due(result: &OperationResult) -> bool {
         return true;
     }
     time::OffsetDateTime::parse(&result.at, &time::format_description::well_known::Rfc3339)
-        .map(|at| time::OffsetDateTime::now_utc() - at >= time::Duration::hours(24))
-        .unwrap_or(true)
+        .map_or(true, |at| {
+            time::OffsetDateTime::now_utc() - at >= time::Duration::hours(24)
+        })
 }
 
 impl OperationResult {

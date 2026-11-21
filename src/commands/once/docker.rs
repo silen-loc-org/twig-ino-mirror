@@ -94,8 +94,8 @@ impl DockerEngine {
 
     pub async fn remove_network(&self, name: &str) -> Result<(), OnceError> {
         match self.client.remove_network(name).await {
-            Ok(_) => Ok(()),
-            Err(bollard::errors::Error::DockerResponseServerError {
+            Ok(())
+            | Err(bollard::errors::Error::DockerResponseServerError {
                 status_code: 404, ..
             }) => Ok(()),
             Err(error) => Err(OnceError::Docker(error.to_string())),
@@ -325,6 +325,7 @@ impl DockerEngine {
     }
 
     pub async fn exec(&self, container_id: &str, command: &[String]) -> Result<i32, OnceError> {
+        use futures_util::StreamExt;
         let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
         if tty {
             crossterm::terminal::enable_raw_mode()
@@ -376,7 +377,6 @@ impl DockerEngine {
                 None
             };
 
-            use futures_util::StreamExt;
             let output_result = async {
                 while let Some(result) = output.next().await {
                     match result? {
@@ -406,7 +406,11 @@ impl DockerEngine {
         }
 
         let inspect = self.client.inspect_exec(&exec.id).await?;
-        Ok(inspect.exit_code.unwrap_or_default() as i32)
+        Ok(inspect
+            .exit_code
+            .unwrap_or_default()
+            .try_into()
+            .unwrap_or(i32::MAX))
     }
 
     pub async fn exec_capture(
@@ -445,7 +449,14 @@ impl DockerEngine {
             }
         }
         let inspect = self.client.inspect_exec(&exec.id).await?;
-        Ok((inspect.exit_code.unwrap_or_default() as i32, text))
+        Ok((
+            inspect
+                .exit_code
+                .unwrap_or_default()
+                .try_into()
+                .unwrap_or(i32::MAX),
+            text,
+        ))
     }
 
     pub async fn exec_capture_bounded(
@@ -566,25 +577,6 @@ fn append_capped(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::append_capped;
-
-    #[test]
-    fn output_capture_caps_bytes_and_tracks_truncation() {
-        let mut output = Vec::new();
-        let mut remaining = 5;
-        let mut truncated = false;
-
-        append_capped(&mut output, b"abc", &mut remaining, &mut truncated);
-        append_capped(&mut output, b"def", &mut remaining, &mut truncated);
-
-        assert_eq!(output, b"abcde");
-        assert_eq!(remaining, 0);
-        assert!(truncated);
-    }
-}
-
 struct RawTerminal(bool);
 
 impl Drop for RawTerminal {
@@ -619,4 +611,23 @@ fn spawn_resize_monitor(client: Docker, exec_id: String) -> tokio::task::JoinHan
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::append_capped;
+
+    #[test]
+    fn output_capture_caps_bytes_and_tracks_truncation() {
+        let mut output = Vec::new();
+        let mut remaining = 5;
+        let mut truncated = false;
+
+        append_capped(&mut output, b"abc", &mut remaining, &mut truncated);
+        append_capped(&mut output, b"def", &mut remaining, &mut truncated);
+
+        assert_eq!(output, b"abcde");
+        assert_eq!(remaining, 0);
+        assert!(truncated);
+    }
 }

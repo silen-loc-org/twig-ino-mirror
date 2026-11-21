@@ -3,6 +3,7 @@ use std::{
     fs::File,
     io::{Cursor, Read},
     net::TcpListener,
+    path::Path,
     process::{Command, Stdio},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -10,15 +11,16 @@ use std::{
 use bollard::{
     Docker,
     models::{
-        ContainerCreateBody, EndpointSettings, HostConfig, HostConfigLogConfig, Mount, MountType,
-        NetworkCreateRequest, NetworkingConfig, PortBinding, RestartPolicy, RestartPolicyNameEnum,
-        VolumeCreateRequest,
+        ContainerCreateBody, ContainerSummary, EndpointSettings, HostConfig, HostConfigLogConfig,
+        Mount, MountType, NetworkCreateRequest, NetworkingConfig, PortBinding, RestartPolicy,
+        RestartPolicyNameEnum, VolumeCreateRequest,
     },
     query_parameters::{
         CreateContainerOptionsBuilder, RemoveContainerOptionsBuilder, RemoveVolumeOptionsBuilder,
     },
 };
 use flate2::read::GzDecoder;
+use futures_util::StreamExt;
 use tar::Archive;
 
 #[test]
@@ -26,11 +28,7 @@ fn existing_once_app_can_start_stop_and_exec_without_replacement() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         let docker = Docker::connect_with_local_defaults().unwrap();
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let namespace = format!("ino-test-{}-{unique}", std::process::id());
+        let namespace = format!("ino-test-{}-{}", std::process::id(), unique_id());
         let container_name = format!("{namespace}-app-probe-123456");
         let background = ino(&[
             "once",
@@ -48,33 +46,7 @@ fn existing_once_app_can_start_stop_and_exec_without_replacement() {
             String::from_utf8_lossy(&background.stderr)
         );
         let app_volume = format!("{namespace}-app-probe");
-        docker
-            .create_volume(VolumeCreateRequest {
-                name: Some(app_volume.clone()),
-                labels: Some(HashMap::from([("once".to_owned(), "{}".to_owned())])),
-                ..Default::default()
-            })
-            .await
-            .expect("create app data volume");
-        let settings = serde_json::json!({
-            "name": "probe",
-            "image": "alpine:latest",
-            "host": "probe.localhost"
-        });
-        let labels = HashMap::from([("once".to_owned(), settings.to_string())]);
-        let config = ContainerCreateBody {
-            image: Some("alpine:latest".to_owned()),
-            cmd: Some(vec!["sleep".to_owned(), "600".to_owned()]),
-            labels: Some(labels),
-            ..Default::default()
-        };
-        let options = CreateContainerOptionsBuilder::default()
-            .name(&container_name)
-            .build();
-        docker
-            .create_container(Some(options), config)
-            .await
-            .expect("create Once-shaped fixture container");
+        create_fixture_app(&docker, &container_name, &app_volume).await;
 
         let result: Result<(), String> = async {
             let start = ino(&[
@@ -87,11 +59,7 @@ fn existing_once_app_can_start_stop_and_exec_without_replacement() {
             if !start.status.success() {
                 return Err(String::from_utf8_lossy(&start.stderr).into_owned());
             }
-            let inspect = docker
-                .inspect_container(&container_name, None)
-                .await
-                .map_err(|error| error.to_string())?;
-            if inspect.state.and_then(|state| state.running) != Some(true) {
+            if is_running(&docker, &container_name).await? != Some(true) {
                 return Err("app did not start".into());
             }
 
@@ -125,11 +93,7 @@ fn existing_once_app_can_start_stop_and_exec_without_replacement() {
             if !stop.status.success() {
                 return Err(String::from_utf8_lossy(&stop.stderr).into_owned());
             }
-            let inspect = docker
-                .inspect_container(&container_name, None)
-                .await
-                .map_err(|error| error.to_string())?;
-            if inspect.state.and_then(|state| state.running) != Some(false) {
+            if is_running(&docker, &container_name).await? != Some(false) {
                 return Err("app did not stop".into());
             }
 
@@ -160,10 +124,7 @@ fn deploys_once_compatible_image_through_isolated_proxy_and_cleans_up() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         let docker = Docker::connect_with_local_defaults().unwrap();
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let unique = unique_id();
         let namespace = format!("ino-deploy-test-{}-{unique}", std::process::id());
         let proxy_name = format!("{namespace}-proxy");
         let backup_path = std::env::temp_dir().join(format!(
@@ -178,7 +139,7 @@ fn deploys_once_compatible_image_through_isolated_proxy_and_cleans_up() {
             .map(|_| TcpListener::bind(("127.0.0.1", 0)).unwrap())
             .collect::<Vec<_>>();
         let http_port = ports[0].local_addr().unwrap().port();
-        let https_port = ports[1].local_addr().unwrap().port();
+        let tls_port = ports[1].local_addr().unwrap().port();
         let metrics_port = ports[2].local_addr().unwrap().port();
 
         let result: Result<(), String> = async {
@@ -198,493 +159,36 @@ fn deploys_once_compatible_image_through_isolated_proxy_and_cleans_up() {
                 .await
                 .map_err(|error| error.to_string())?;
 
-            let settings = serde_json::json!({
-                "httpPort": http_port,
-                "httpsPort": https_port,
-                "metricsPort": metrics_port
-            });
-            let labels = HashMap::from([("once".to_owned(), settings.to_string())]);
-            let port_bindings = HashMap::from([
-                (
-                    "80/tcp".to_owned(),
-                    Some(vec![PortBinding {
-                        host_ip: None,
-                        host_port: Some(http_port.to_string()),
-                    }]),
-                ),
-                (
-                    "443/tcp".to_owned(),
-                    Some(vec![PortBinding {
-                        host_ip: None,
-                        host_port: Some(https_port.to_string()),
-                    }]),
-                ),
-                (
-                    format!("{metrics_port}/tcp"),
-                    Some(vec![PortBinding {
-                        host_ip: Some("127.0.0.1".to_owned()),
-                        host_port: Some(metrics_port.to_string()),
-                    }]),
-                ),
-            ]);
-            let proxy_config = ContainerCreateBody {
-                image: Some("basecamp/kamal-proxy:once-01".to_owned()),
-                cmd: Some(vec![
-                    "kamal-proxy".to_owned(),
-                    "run".to_owned(),
-                    "--metrics-port".to_owned(),
-                    metrics_port.to_string(),
-                ]),
-                labels: Some(labels),
-                exposed_ports: Some(vec![
-                    "80/tcp".to_owned(),
-                    "443/tcp".to_owned(),
-                    format!("{metrics_port}/tcp"),
-                ]),
-                host_config: Some(HostConfig {
-                    port_bindings: Some(port_bindings),
-                    restart_policy: Some(RestartPolicy {
-                        name: Some(RestartPolicyNameEnum::ALWAYS),
-                        maximum_retry_count: None,
-                    }),
-                    log_config: Some(HostConfigLogConfig {
-                        typ: Some("json-file".to_owned()),
-                        config: Some(HashMap::from([
-                            ("max-size".to_owned(), "10m".to_owned()),
-                            ("max-file".to_owned(), "1".to_owned()),
-                        ])),
-                    }),
-                    mounts: Some(vec![Mount {
-                        typ: Some(MountType::VOLUME),
-                        source: Some(proxy_name.clone()),
-                        target: Some("/home/kamal-proxy/.config/kamal-proxy".to_owned()),
-                        ..Default::default()
-                    }]),
-                    ..Default::default()
-                }),
-                networking_config: Some(NetworkingConfig {
-                    endpoints_config: Some(HashMap::from([(
-                        namespace.clone(),
-                        EndpointSettings::default(),
-                    )])),
-                }),
-                ..Default::default()
-            };
-            let create_options = CreateContainerOptionsBuilder::default()
-                .name(&proxy_name)
-                .build();
-            let proxy = docker
-                .create_container(Some(create_options), proxy_config)
-                .await
-                .map_err(|error| error.to_string())?;
+            let proxy_id = create_proxy_container(
+                &docker,
+                &namespace,
+                &proxy_name,
+                http_port,
+                tls_port,
+                metrics_port,
+            )
+            .await?;
             drop(ports);
             docker
-                .start_container(&proxy.id, None)
+                .start_container(&proxy_id, None)
                 .await
                 .map_err(|error| error.to_string())?;
 
-            let deploy = ino(&[
-                "once",
-                "--namespace",
+            let original_app_name =
+                deploy_and_verify(&docker, &namespace, &automatic_backup_directory).await?;
+            backup_and_remove(&docker, &namespace, &backup_path, &original_app_name).await?;
+            restore_and_update(&namespace, &backup_path)?;
+            let (updated_name, updated_settings) = verify_updated_app(&docker, &namespace).await?;
+            rotate_keys(&docker, &namespace, &updated_settings).await?;
+            verify_background_checks(
+                &docker,
                 &namespace,
-                "deploy",
-                "ghcr.io/basecamp/writebook:latest",
-                "--host",
-                "localhost",
-                "--disable-tls",
-                "--env",
-                "CUSTOM=port-test",
-                "--smtp-server",
-                "smtp.example.test",
-                "--smtp-port",
-                "587",
-                "--smtp-username",
-                "mailer",
-                "--smtp-password",
-                "test-password",
-                "--smtp-from",
-                "test@example.test",
-                "--cpus",
-                "1",
-                "--memory",
-                "2048",
-                "--auto-update=false",
-                "--backup-path",
-                automatic_backup_directory.to_str().unwrap(),
-                "--auto-backup",
-            ])?;
-            if !deploy.status.success() {
-                return Err(format!(
-                    "deploy failed: {}",
-                    String::from_utf8_lossy(&deploy.stderr)
-                ));
-            }
-            let list = ino(&["once", "--namespace", &namespace, "list"])?;
-            if !list.status.success()
-                || !String::from_utf8_lossy(&list.stdout).contains("localhost (running)")
-            {
-                return Err(format!(
-                    "deployed app not listed: {}",
-                    String::from_utf8_lossy(&list.stdout)
-                ));
-            }
-
-            let containers = docker
-                .list_containers(Some(
-                    bollard::query_parameters::ListContainersOptionsBuilder::default()
-                        .all(true)
-                        .build(),
-                ))
-                .await
-                .map_err(|error| error.to_string())?;
-            let settings = containers
-                .iter()
-                .filter_map(|container| container.labels.as_ref())
-                .find_map(|labels| {
-                    labels
-                        .get("once")
-                        .and_then(|label| serde_json::from_str::<serde_json::Value>(label).ok())
-                        .filter(|value| value["host"] == "localhost")
-                })
-                .ok_or_else(|| "deployed app settings label not found".to_owned())?;
-            if settings["env"]["CUSTOM"] != "port-test"
-                || settings["smtp"]["server"] != "smtp.example.test"
-                || settings["smtp"]["port"] != "587"
-                || settings["resources"]["cpus"] != 1
-                || settings["resources"]["memoryMB"] != 2048
-                || settings["autoUpdate"] != false
-                || settings["backup"]["path"]
-                    != automatic_backup_directory.to_string_lossy().as_ref()
-                || settings["backup"]["autoBackup"] != true
-            {
-                return Err(format!(
-                    "deployment settings were not preserved: {settings}"
-                ));
-            }
-            let original_app_name = settings["name"]
-                .as_str()
-                .ok_or_else(|| "missing app name in settings".to_owned())?
-                .to_owned();
-            let backup = ino(&[
-                "once",
-                "--namespace",
-                &namespace,
-                "backup",
-                "localhost",
-                backup_path.to_str().unwrap(),
-            ])?;
-            if !backup.status.success() {
-                return Err(format!(
-                    "backup failed: {}",
-                    String::from_utf8_lossy(&backup.stderr)
-                ));
-            }
-            let archive_file = File::open(&backup_path).map_err(|error| error.to_string())?;
-            let mut archive = Archive::new(GzDecoder::new(archive_file));
-            let mut entries = Vec::new();
-            let mut archived_app_settings = None;
-            for entry in archive.entries().map_err(|error| error.to_string())? {
-                let mut entry = entry.map_err(|error| error.to_string())?;
-                let path = entry
-                    .path()
-                    .map_err(|error| error.to_string())?
-                    .to_string_lossy()
-                    .into_owned();
-                if path == "once.application.json" {
-                    let mut contents = String::new();
-                    entry
-                        .read_to_string(&mut contents)
-                        .map_err(|error| error.to_string())?;
-                    archived_app_settings =
-                        serde_json::from_str::<serde_json::Value>(&contents).ok();
-                }
-                entries.push(path);
-            }
-            if !entries.iter().any(|path| path == "once.volume.json")
-                || !entries.iter().any(|path| path == "data")
-                || archived_app_settings
-                    .as_ref()
-                    .is_none_or(|value| value["host"] != "localhost")
-            {
-                return Err(format!(
-                    "backup archive entries were incomplete: {entries:?}"
-                ));
-            }
-
-            let remove = ino(&["once", "--namespace", &namespace, "remove", "localhost"])?;
-            if !remove.status.success() {
-                return Err(format!(
-                    "remove before restore failed: {}",
-                    String::from_utf8_lossy(&remove.stderr)
-                ));
-            }
-            let old_volume = format!("{namespace}-app-{original_app_name}");
-            if docker.inspect_volume(&old_volume).await.is_err() {
-                return Err("removing app without --remove-data lost its volume".into());
-            }
-            docker
-                .remove_volume(
-                    &old_volume,
-                    Some(RemoveVolumeOptionsBuilder::default().force(true).build()),
-                )
-                .await
-                .map_err(|error| error.to_string())?;
-
-            let restore = ino(&[
-                "once",
-                "--namespace",
-                &namespace,
-                "restore",
-                backup_path.to_str().unwrap(),
-            ])?;
-            if !restore.status.success() {
-                return Err(format!(
-                    "restore failed: {}",
-                    String::from_utf8_lossy(&restore.stderr)
-                ));
-            }
-            let list = ino(&["once", "--namespace", &namespace, "list"])?;
-            if !list.status.success()
-                || !String::from_utf8_lossy(&list.stdout).contains("localhost (running)")
-            {
-                return Err(format!(
-                    "restored app not listed: {}",
-                    String::from_utf8_lossy(&list.stdout)
-                ));
-            }
-
-            let update = ino(&[
-                "once",
-                "--namespace",
-                &namespace,
-                "update",
-                "localhost",
-                "--smtp-from",
-                "updated@example.test",
-                "--auto-update=true",
-            ])?;
-            if !update.status.success() {
-                return Err(format!(
-                    "update failed: {}",
-                    String::from_utf8_lossy(&update.stderr)
-                ));
-            }
-            let updated_list = ino(&["once", "--namespace", &namespace, "list"])?;
-            if !updated_list.status.success()
-                || !String::from_utf8_lossy(&updated_list.stdout).contains("localhost (running)")
-            {
-                return Err("updated app was not discoverable".into());
-            }
-            let updated_containers = docker
-                .list_containers(Some(
-                    bollard::query_parameters::ListContainersOptionsBuilder::default()
-                        .all(true)
-                        .build(),
-                ))
-                .await
-                .map_err(|error| error.to_string())?;
-            let updated_settings = updated_containers
-                .iter()
-                .filter_map(|container| container.labels.as_ref())
-                .find_map(|labels| {
-                    labels
-                        .get("once")
-                        .and_then(|label| serde_json::from_str::<serde_json::Value>(label).ok())
-                        .filter(|value| value["host"] == "localhost")
-                })
-                .ok_or_else(|| "updated settings label not found".to_owned())?;
-            if updated_settings["smtp"]["from"] != "updated@example.test"
-                || updated_settings["autoUpdate"] != true
-            {
-                return Err(format!(
-                    "update settings were not applied: {updated_settings}"
-                ));
-            }
-            let updated_name = updated_settings["name"]
-                .as_str()
-                .ok_or_else(|| "updated app name missing".to_owned())?
-                .to_owned();
-            let app_prefix = format!("{namespace}-app-{updated_name}-");
-            let app_containers = updated_containers
-                .iter()
-                .filter(|container| {
-                    container.names.as_ref().is_some_and(|names| {
-                        names
-                            .iter()
-                            .any(|name| name.trim_start_matches('/').starts_with(&app_prefix))
-                    })
-                })
-                .count();
-            if app_containers != 1 {
-                return Err(format!("update left {app_containers} app containers"));
-            }
-            let updated_volume = format!("{namespace}-app-{updated_name}");
-            if docker.inspect_volume(&updated_volume).await.is_err() {
-                return Err("update did not preserve the app data volume".into());
-            }
-
-            let old_vapid_public = updated_settings["keys"]["vapidPublicKey"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned();
-            let reset = ino(&[
-                "once",
-                "--namespace",
-                &namespace,
-                "keys",
-                "reset",
-                "localhost",
-                "--vapid",
-            ])?;
-            if !reset.status.success() {
-                return Err(format!(
-                    "key reset failed: {}",
-                    String::from_utf8_lossy(&reset.stderr)
-                ));
-            }
-            let reset_settings = app_settings_for_host(&docker, "localhost").await?;
-            if reset_settings["keys"]["vapidPublicKey"] == old_vapid_public {
-                return Err("VAPID reset did not change the public key".into());
-            }
-            let vapid_private = reset_settings["keys"]["vapidPrivateKey"]
-                .as_str()
-                .ok_or_else(|| "reset VAPID private key missing".to_owned())?;
-            let set_vapid_arg = format!("--vapid={vapid_private}");
-            let set = ino(&[
-                "once",
-                "--namespace",
-                &namespace,
-                "keys",
-                "set",
-                "localhost",
-                "--secret-key-base",
-                "replacement-secret-key-base",
-                &set_vapid_arg,
-            ])?;
-            if !set.status.success() {
-                return Err(format!(
-                    "key set failed: {}",
-                    String::from_utf8_lossy(&set.stderr)
-                ));
-            }
-            let set_settings = app_settings_for_host(&docker, "localhost").await?;
-            if set_settings["keys"]["secretKeyBase"] != "replacement-secret-key-base"
-                || set_settings["keys"]["vapidPrivateKey"] != vapid_private
-            {
-                return Err("key set did not persist the requested key values".into());
-            }
-
-            std::fs::create_dir_all(&automatic_backup_directory)
-                .map_err(|error| error.to_string())?;
-            let background = ino(&[
-                "once",
-                "--namespace",
-                &namespace,
-                "background",
-                "run",
-                "--once",
-                "--no-self-update",
-            ])?;
-            if !background.status.success() {
-                return Err(format!(
-                    "background check failed: {}",
-                    String::from_utf8_lossy(&background.stderr)
-                ));
-            }
-            if std::fs::read_dir(&automatic_backup_directory)
-                .map_err(|error| error.to_string())?
-                .next()
-                .is_none()
-            {
-                return Err("background check did not create an automatic backup".into());
-            }
-
-            let state_options =
-                bollard::query_parameters::DownloadFromContainerOptionsBuilder::default()
-                    .path("/home/kamal-proxy/.config/kamal-proxy/once-state.json")
-                    .build();
-            let mut state_stream = docker.download_from_container(&proxy_name, Some(state_options));
-            let mut state_tar = Vec::new();
-            use futures_util::StreamExt;
-            while let Some(chunk) = state_stream.next().await {
-                state_tar.extend_from_slice(&chunk.map_err(|error| error.to_string())?);
-            }
-            let mut state_archive = tar::Archive::new(Cursor::new(state_tar));
-            let mut state_json = String::new();
-            for entry in state_archive.entries().map_err(|error| error.to_string())? {
-                let mut entry = entry.map_err(|error| error.to_string())?;
-                if entry
-                    .path()
-                    .map_err(|error| error.to_string())?
-                    .to_string_lossy()
-                    == "once-state.json"
-                {
-                    entry
-                        .read_to_string(&mut state_json)
-                        .map_err(|error| error.to_string())?;
-                }
-            }
-            let state: serde_json::Value =
-                serde_json::from_str(&state_json).map_err(|error| error.to_string())?;
-            if state["apps"][updated_name.as_str()]["lastBackup"]["at"]
-                .as_str()
-                .unwrap_or_default()
-                .is_empty()
-                || state["apps"][updated_name.as_str()]["lastUpdate"]["at"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .is_empty()
-            {
-                return Err(format!(
-                    "operation history missing from Once state: {state}"
-                ));
-            }
-
-            let teardown = ino(&[
-                "once",
-                "--namespace",
-                &namespace,
-                "teardown",
-                "--remove-data",
-            ])?;
-            if !teardown.status.success() {
-                return Err(format!(
-                    "teardown failed: {}",
-                    String::from_utf8_lossy(&teardown.stderr)
-                ));
-            }
-            let containers = docker
-                .list_containers(Some(
-                    bollard::query_parameters::ListContainersOptionsBuilder::default()
-                        .all(true)
-                        .build(),
-                ))
-                .await
-                .map_err(|error| error.to_string())?;
-            if containers.iter().any(|container| {
-                container.names.as_ref().is_some_and(|names| {
-                    names.iter().any(|name| {
-                        name.trim_start_matches('/')
-                            .starts_with(&format!("{namespace}-"))
-                    })
-                })
-            }) {
-                return Err("teardown left namespace containers behind".into());
-            }
-            let volumes = docker
-                .list_volumes(Some(
-                    bollard::query_parameters::ListVolumesOptionsBuilder::default().build(),
-                ))
-                .await
-                .map_err(|error| error.to_string())?;
-            if volumes
-                .volumes
-                .unwrap_or_default()
-                .iter()
-                .any(|volume| volume.name.starts_with(&format!("{namespace}-")))
-            {
-                return Err("teardown with --remove-data left namespace volumes behind".into());
-            }
+                &proxy_name,
+                &automatic_backup_directory,
+                &updated_name,
+            )
+            .await?;
+            teardown_and_verify(&docker, &namespace).await?;
             Ok(())
         }
         .await;
@@ -694,6 +198,545 @@ fn deploys_once_compatible_image_through_isolated_proxy_and_cleans_up() {
         let _ = std::fs::remove_dir_all(&automatic_backup_directory);
         assert!(result.is_ok(), "deployment integration failed: {result:?}");
     });
+}
+
+fn unique_id() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos()
+}
+
+async fn create_fixture_app(docker: &Docker, container_name: &str, app_volume: &str) {
+    docker
+        .create_volume(VolumeCreateRequest {
+            name: Some(app_volume.to_owned()),
+            labels: Some(HashMap::from([("once".to_owned(), "{}".to_owned())])),
+            ..Default::default()
+        })
+        .await
+        .expect("create app data volume");
+    let settings = serde_json::json!({
+        "name": "probe",
+        "image": "alpine:latest",
+        "host": "probe.localhost"
+    });
+    let labels = HashMap::from([("once".to_owned(), settings.to_string())]);
+    let config = ContainerCreateBody {
+        image: Some("alpine:latest".to_owned()),
+        cmd: Some(vec!["sleep".to_owned(), "600".to_owned()]),
+        labels: Some(labels),
+        ..Default::default()
+    };
+    let options = CreateContainerOptionsBuilder::default()
+        .name(container_name)
+        .build();
+    docker
+        .create_container(Some(options), config)
+        .await
+        .expect("create Once-shaped fixture container");
+}
+
+async fn is_running(docker: &Docker, container_name: &str) -> Result<Option<bool>, String> {
+    let inspect = docker
+        .inspect_container(container_name, None)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(inspect.state.and_then(|state| state.running))
+}
+
+async fn create_proxy_container(
+    docker: &Docker,
+    namespace: &str,
+    proxy_name: &str,
+    http_port: u16,
+    tls_port: u16,
+    metrics_port: u16,
+) -> Result<String, String> {
+    let settings = serde_json::json!({
+        "httpPort": http_port,
+        "httpsPort": tls_port,
+        "metricsPort": metrics_port
+    });
+    let labels = HashMap::from([("once".to_owned(), settings.to_string())]);
+    let port_bindings = HashMap::from([
+        (
+            "80/tcp".to_owned(),
+            Some(vec![PortBinding {
+                host_ip: None,
+                host_port: Some(http_port.to_string()),
+            }]),
+        ),
+        (
+            "443/tcp".to_owned(),
+            Some(vec![PortBinding {
+                host_ip: None,
+                host_port: Some(tls_port.to_string()),
+            }]),
+        ),
+        (
+            format!("{metrics_port}/tcp"),
+            Some(vec![PortBinding {
+                host_ip: Some("127.0.0.1".to_owned()),
+                host_port: Some(metrics_port.to_string()),
+            }]),
+        ),
+    ]);
+    let proxy_config = ContainerCreateBody {
+        image: Some("basecamp/kamal-proxy:once-01".to_owned()),
+        cmd: Some(vec![
+            "kamal-proxy".to_owned(),
+            "run".to_owned(),
+            "--metrics-port".to_owned(),
+            metrics_port.to_string(),
+        ]),
+        labels: Some(labels),
+        exposed_ports: Some(vec![
+            "80/tcp".to_owned(),
+            "443/tcp".to_owned(),
+            format!("{metrics_port}/tcp"),
+        ]),
+        host_config: Some(HostConfig {
+            port_bindings: Some(port_bindings),
+            restart_policy: Some(RestartPolicy {
+                name: Some(RestartPolicyNameEnum::ALWAYS),
+                maximum_retry_count: None,
+            }),
+            log_config: Some(HostConfigLogConfig {
+                typ: Some("json-file".to_owned()),
+                config: Some(HashMap::from([
+                    ("max-size".to_owned(), "10m".to_owned()),
+                    ("max-file".to_owned(), "1".to_owned()),
+                ])),
+            }),
+            mounts: Some(vec![Mount {
+                typ: Some(MountType::VOLUME),
+                source: Some(proxy_name.to_owned()),
+                target: Some("/home/kamal-proxy/.config/kamal-proxy".to_owned()),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        }),
+        networking_config: Some(NetworkingConfig {
+            endpoints_config: Some(HashMap::from([(
+                namespace.to_owned(),
+                EndpointSettings::default(),
+            )])),
+        }),
+        ..Default::default()
+    };
+    let create_options = CreateContainerOptionsBuilder::default()
+        .name(proxy_name)
+        .build();
+    let proxy = docker
+        .create_container(Some(create_options), proxy_config)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(proxy.id)
+}
+
+async fn deploy_and_verify(
+    docker: &Docker,
+    namespace: &str,
+    automatic_backup_directory: &Path,
+) -> Result<String, String> {
+    let deploy = ino(&[
+        "once",
+        "--namespace",
+        namespace,
+        "deploy",
+        "ghcr.io/basecamp/writebook:latest",
+        "--host",
+        "localhost",
+        "--disable-tls",
+        "--env",
+        "CUSTOM=port-test",
+        "--smtp-server",
+        "smtp.example.test",
+        "--smtp-port",
+        "587",
+        "--smtp-username",
+        "mailer",
+        "--smtp-password",
+        "test-password",
+        "--smtp-from",
+        "test@example.test",
+        "--cpus",
+        "1",
+        "--memory",
+        "2048",
+        "--auto-update=false",
+        "--backup-path",
+        automatic_backup_directory.to_str().unwrap(),
+        "--auto-backup",
+    ])?;
+    if !deploy.status.success() {
+        return Err(format!(
+            "deploy failed: {}",
+            String::from_utf8_lossy(&deploy.stderr)
+        ));
+    }
+    let list = ino(&["once", "--namespace", namespace, "list"])?;
+    if !list.status.success()
+        || !String::from_utf8_lossy(&list.stdout).contains("localhost (running)")
+    {
+        return Err(format!(
+            "deployed app not listed: {}",
+            String::from_utf8_lossy(&list.stdout)
+        ));
+    }
+
+    let containers = all_containers(docker).await?;
+    let settings = settings_for_host(&containers, "localhost")
+        .ok_or_else(|| "deployed app settings label not found".to_owned())?;
+    if settings["env"]["CUSTOM"] != "port-test"
+        || settings["smtp"]["server"] != "smtp.example.test"
+        || settings["smtp"]["port"] != "587"
+        || settings["resources"]["cpus"] != 1
+        || settings["resources"]["memoryMB"] != 2048
+        || settings["autoUpdate"] != false
+        || settings["backup"]["path"] != automatic_backup_directory.to_string_lossy().as_ref()
+        || settings["backup"]["autoBackup"] != true
+    {
+        return Err(format!(
+            "deployment settings were not preserved: {settings}"
+        ));
+    }
+    settings["name"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "missing app name in settings".to_owned())
+}
+
+async fn backup_and_remove(
+    docker: &Docker,
+    namespace: &str,
+    backup_path: &Path,
+    original_app_name: &str,
+) -> Result<(), String> {
+    let backup = ino(&[
+        "once",
+        "--namespace",
+        namespace,
+        "backup",
+        "localhost",
+        backup_path.to_str().unwrap(),
+    ])?;
+    if !backup.status.success() {
+        return Err(format!(
+            "backup failed: {}",
+            String::from_utf8_lossy(&backup.stderr)
+        ));
+    }
+    let archive_file = File::open(backup_path).map_err(|error| error.to_string())?;
+    let mut archive = Archive::new(GzDecoder::new(archive_file));
+    let mut entries = Vec::new();
+    let mut archived_app_settings = None;
+    for entry in archive.entries().map_err(|error| error.to_string())? {
+        let mut entry = entry.map_err(|error| error.to_string())?;
+        let path = entry
+            .path()
+            .map_err(|error| error.to_string())?
+            .to_string_lossy()
+            .into_owned();
+        if path == "once.application.json" {
+            let mut contents = String::new();
+            entry
+                .read_to_string(&mut contents)
+                .map_err(|error| error.to_string())?;
+            archived_app_settings = serde_json::from_str::<serde_json::Value>(&contents).ok();
+        }
+        entries.push(path);
+    }
+    if !entries.iter().any(|path| path == "once.volume.json")
+        || !entries.iter().any(|path| path == "data")
+        || archived_app_settings
+            .as_ref()
+            .is_none_or(|value| value["host"] != "localhost")
+    {
+        return Err(format!(
+            "backup archive entries were incomplete: {entries:?}"
+        ));
+    }
+
+    let remove = ino(&["once", "--namespace", namespace, "remove", "localhost"])?;
+    if !remove.status.success() {
+        return Err(format!(
+            "remove before restore failed: {}",
+            String::from_utf8_lossy(&remove.stderr)
+        ));
+    }
+    let old_volume = format!("{namespace}-app-{original_app_name}");
+    if docker.inspect_volume(&old_volume).await.is_err() {
+        return Err("removing app without --remove-data lost its volume".into());
+    }
+    docker
+        .remove_volume(
+            &old_volume,
+            Some(RemoveVolumeOptionsBuilder::default().force(true).build()),
+        )
+        .await
+        .map_err(|error| error.to_string())
+}
+
+fn restore_and_update(namespace: &str, backup_path: &Path) -> Result<(), String> {
+    let restore = ino(&[
+        "once",
+        "--namespace",
+        namespace,
+        "restore",
+        backup_path.to_str().unwrap(),
+    ])?;
+    if !restore.status.success() {
+        return Err(format!(
+            "restore failed: {}",
+            String::from_utf8_lossy(&restore.stderr)
+        ));
+    }
+    let list = ino(&["once", "--namespace", namespace, "list"])?;
+    if !list.status.success()
+        || !String::from_utf8_lossy(&list.stdout).contains("localhost (running)")
+    {
+        return Err(format!(
+            "restored app not listed: {}",
+            String::from_utf8_lossy(&list.stdout)
+        ));
+    }
+
+    let update = ino(&[
+        "once",
+        "--namespace",
+        namespace,
+        "update",
+        "localhost",
+        "--smtp-from",
+        "updated@example.test",
+        "--auto-update=true",
+    ])?;
+    if !update.status.success() {
+        return Err(format!(
+            "update failed: {}",
+            String::from_utf8_lossy(&update.stderr)
+        ));
+    }
+    let updated_list = ino(&["once", "--namespace", namespace, "list"])?;
+    if !updated_list.status.success()
+        || !String::from_utf8_lossy(&updated_list.stdout).contains("localhost (running)")
+    {
+        return Err("updated app was not discoverable".into());
+    }
+    Ok(())
+}
+
+async fn verify_updated_app(
+    docker: &Docker,
+    namespace: &str,
+) -> Result<(String, serde_json::Value), String> {
+    let containers = all_containers(docker).await?;
+    let updated_settings = settings_for_host(&containers, "localhost")
+        .ok_or_else(|| "updated settings label not found".to_owned())?;
+    if updated_settings["smtp"]["from"] != "updated@example.test"
+        || updated_settings["autoUpdate"] != true
+    {
+        return Err(format!(
+            "update settings were not applied: {updated_settings}"
+        ));
+    }
+    let updated_name = updated_settings["name"]
+        .as_str()
+        .ok_or_else(|| "updated app name missing".to_owned())?
+        .to_owned();
+    let app_prefix = format!("{namespace}-app-{updated_name}-");
+    let app_containers = containers
+        .iter()
+        .filter(|container| {
+            container.names.as_ref().is_some_and(|names| {
+                names
+                    .iter()
+                    .any(|name| name.trim_start_matches('/').starts_with(&app_prefix))
+            })
+        })
+        .count();
+    if app_containers != 1 {
+        return Err(format!("update left {app_containers} app containers"));
+    }
+    let updated_volume = format!("{namespace}-app-{updated_name}");
+    if docker.inspect_volume(&updated_volume).await.is_err() {
+        return Err("update did not preserve the app data volume".into());
+    }
+    Ok((updated_name, updated_settings))
+}
+
+async fn rotate_keys(
+    docker: &Docker,
+    namespace: &str,
+    updated_settings: &serde_json::Value,
+) -> Result<(), String> {
+    let old_vapid_public = updated_settings["keys"]["vapidPublicKey"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let reset = ino(&[
+        "once",
+        "--namespace",
+        namespace,
+        "keys",
+        "reset",
+        "localhost",
+        "--vapid",
+    ])?;
+    if !reset.status.success() {
+        return Err(format!(
+            "key reset failed: {}",
+            String::from_utf8_lossy(&reset.stderr)
+        ));
+    }
+    let reset_settings = app_settings_for_host(docker, "localhost").await?;
+    if reset_settings["keys"]["vapidPublicKey"] == old_vapid_public {
+        return Err("VAPID reset did not change the public key".into());
+    }
+    let vapid_private = reset_settings["keys"]["vapidPrivateKey"]
+        .as_str()
+        .ok_or_else(|| "reset VAPID private key missing".to_owned())?;
+    let set_vapid_arg = format!("--vapid={vapid_private}");
+    let set = ino(&[
+        "once",
+        "--namespace",
+        namespace,
+        "keys",
+        "set",
+        "localhost",
+        "--secret-key-base",
+        "replacement-secret-key-base",
+        &set_vapid_arg,
+    ])?;
+    if !set.status.success() {
+        return Err(format!(
+            "key set failed: {}",
+            String::from_utf8_lossy(&set.stderr)
+        ));
+    }
+    let set_settings = app_settings_for_host(docker, "localhost").await?;
+    if set_settings["keys"]["secretKeyBase"] != "replacement-secret-key-base"
+        || set_settings["keys"]["vapidPrivateKey"] != vapid_private
+    {
+        return Err("key set did not persist the requested key values".into());
+    }
+    Ok(())
+}
+
+async fn verify_background_checks(
+    docker: &Docker,
+    namespace: &str,
+    proxy_name: &str,
+    automatic_backup_directory: &Path,
+    updated_name: &str,
+) -> Result<(), String> {
+    std::fs::create_dir_all(automatic_backup_directory).map_err(|error| error.to_string())?;
+    let background = ino(&[
+        "once",
+        "--namespace",
+        namespace,
+        "background",
+        "run",
+        "--once",
+        "--no-self-update",
+    ])?;
+    if !background.status.success() {
+        return Err(format!(
+            "background check failed: {}",
+            String::from_utf8_lossy(&background.stderr)
+        ));
+    }
+    if std::fs::read_dir(automatic_backup_directory)
+        .map_err(|error| error.to_string())?
+        .next()
+        .is_none()
+    {
+        return Err("background check did not create an automatic backup".into());
+    }
+
+    let state_options = bollard::query_parameters::DownloadFromContainerOptionsBuilder::default()
+        .path("/home/kamal-proxy/.config/kamal-proxy/once-state.json")
+        .build();
+    let mut state_stream = docker.download_from_container(proxy_name, Some(state_options));
+    let mut state_tar = Vec::new();
+    while let Some(chunk) = state_stream.next().await {
+        state_tar.extend_from_slice(&chunk.map_err(|error| error.to_string())?);
+    }
+    let mut state_archive = tar::Archive::new(Cursor::new(state_tar));
+    let mut state_json = String::new();
+    for entry in state_archive.entries().map_err(|error| error.to_string())? {
+        let mut entry = entry.map_err(|error| error.to_string())?;
+        if entry
+            .path()
+            .map_err(|error| error.to_string())?
+            .to_string_lossy()
+            == "once-state.json"
+        {
+            entry
+                .read_to_string(&mut state_json)
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    let state: serde_json::Value =
+        serde_json::from_str(&state_json).map_err(|error| error.to_string())?;
+    if state["apps"][updated_name]["lastBackup"]["at"]
+        .as_str()
+        .unwrap_or_default()
+        .is_empty()
+        || state["apps"][updated_name]["lastUpdate"]["at"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty()
+    {
+        return Err(format!(
+            "operation history missing from Once state: {state}"
+        ));
+    }
+    Ok(())
+}
+
+async fn teardown_and_verify(docker: &Docker, namespace: &str) -> Result<(), String> {
+    let teardown = ino(&[
+        "once",
+        "--namespace",
+        namespace,
+        "teardown",
+        "--remove-data",
+    ])?;
+    if !teardown.status.success() {
+        return Err(format!(
+            "teardown failed: {}",
+            String::from_utf8_lossy(&teardown.stderr)
+        ));
+    }
+    let containers = all_containers(docker).await?;
+    if containers.iter().any(|container| {
+        container.names.as_ref().is_some_and(|names| {
+            names.iter().any(|name| {
+                name.trim_start_matches('/')
+                    .starts_with(&format!("{namespace}-"))
+            })
+        })
+    }) {
+        return Err("teardown left namespace containers behind".into());
+    }
+    let volumes = docker
+        .list_volumes(Some(
+            bollard::query_parameters::ListVolumesOptionsBuilder::default().build(),
+        ))
+        .await
+        .map_err(|error| error.to_string())?;
+    if volumes
+        .volumes
+        .unwrap_or_default()
+        .iter()
+        .any(|volume| volume.name.starts_with(&format!("{namespace}-")))
+    {
+        return Err("teardown with --remove-data left namespace volumes behind".into());
+    }
+    Ok(())
 }
 
 async fn cleanup_namespace(docker: &Docker, namespace: &str) {
@@ -743,15 +786,18 @@ async fn cleanup_namespace(docker: &Docker, namespace: &str) {
     let _ = docker.remove_network(namespace).await;
 }
 
-async fn app_settings_for_host(docker: &Docker, host: &str) -> Result<serde_json::Value, String> {
-    let containers = docker
+async fn all_containers(docker: &Docker) -> Result<Vec<ContainerSummary>, String> {
+    docker
         .list_containers(Some(
             bollard::query_parameters::ListContainersOptionsBuilder::default()
                 .all(true)
                 .build(),
         ))
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())
+}
+
+fn settings_for_host(containers: &[ContainerSummary], host: &str) -> Option<serde_json::Value> {
     containers
         .iter()
         .filter_map(|container| container.labels.as_ref())
@@ -761,6 +807,11 @@ async fn app_settings_for_host(docker: &Docker, host: &str) -> Result<serde_json
                 .and_then(|label| serde_json::from_str::<serde_json::Value>(label).ok())
                 .filter(|value| value["host"] == host)
         })
+}
+
+async fn app_settings_for_host(docker: &Docker, host: &str) -> Result<serde_json::Value, String> {
+    let containers = all_containers(docker).await?;
+    settings_for_host(&containers, host)
         .ok_or_else(|| format!("no app metadata found for host {host}"))
 }
 

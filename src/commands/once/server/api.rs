@@ -214,7 +214,7 @@ impl AppManager for NamespaceManager {
 }
 
 impl NamespaceManager {
-    fn change_state<'a>(&'a self, host: String, action: LifecycleAction) -> DeployFuture<'a> {
+    fn change_state(&self, host: String, action: LifecycleAction) -> DeployFuture<'_> {
         Box::pin(async move {
             let mut namespace = self.namespace.lock().await;
             namespace.refresh().await?;
@@ -375,16 +375,14 @@ impl DeploySettings {
         let smtp = self.smtp;
         let resources = self.resources;
         let backup = self.backup;
-        let (registry_username, registry_password) = self
-            .registry
-            .map(|registry| {
+        let (registry_username, registry_password) =
+            self.registry.map_or((None, None), |registry| {
                 if registry.username.is_empty() && registry.password.is_empty() {
                     (None, None)
                 } else {
                     (Some(registry.username), Some(registry.password))
                 }
-            })
-            .unwrap_or((None, None));
+            });
 
         Ok(SettingsFlags {
             host: Some(self.host),
@@ -438,10 +436,10 @@ impl SettingsPatch {
         let smtp = self.smtp;
         let resources = self.resources;
         let backup = self.backup;
-        let (registry_username, registry_password) = self
-            .registry
-            .map(|registry| (Some(registry.username), Some(registry.password)))
-            .unwrap_or((None, None));
+        let (registry_username, registry_password) =
+            self.registry.map_or((None, None), |registry| {
+                (Some(registry.username), Some(registry.password))
+            });
 
         Ok(SettingsFlags {
             host: self.host,
@@ -861,14 +859,17 @@ mod tests {
         },
     };
 
+    type RemovedData = Arc<Mutex<Vec<bool>>>;
+    type RequestedTails = Arc<Mutex<Vec<u16>>>;
+
     struct MockAppManager {
         apps: Vec<AppSummary>,
-        removed_data: Arc<Mutex<Vec<bool>>>,
-        requested_tails: Arc<Mutex<Vec<u16>>>,
+        removed_data: RemovedData,
+        requested_tails: RequestedTails,
     }
 
     impl MockAppManager {
-        fn summary(&self, host: String, running: bool) -> AppSummary {
+        fn summary(&self, host: &str, running: bool) -> AppSummary {
             self.apps
                 .iter()
                 .find(|app| app.host == host)
@@ -887,7 +888,7 @@ mod tests {
         }
 
         fn detail(&self, host: String) -> DetailFuture<'_> {
-            let summary = self.summary(host, true);
+            let summary = self.summary(&host, true);
             Box::pin(async move {
                 Ok(AppDetail {
                     summary,
@@ -962,17 +963,17 @@ mod tests {
         }
 
         fn start(&self, host: String) -> DeployFuture<'_> {
-            let app = self.summary(host, true);
+            let app = self.summary(&host, true);
             Box::pin(async move { Ok(app) })
         }
 
         fn stop(&self, host: String) -> DeployFuture<'_> {
-            let app = self.summary(host, false);
+            let app = self.summary(&host, false);
             Box::pin(async move { Ok(app) })
         }
 
         fn restart(&self, host: String) -> DeployFuture<'_> {
-            let app = self.summary(host, true);
+            let app = self.summary(&host, true);
             Box::pin(async move { Ok(app) })
         }
 
@@ -1003,7 +1004,7 @@ mod tests {
         }
     }
 
-    fn api_state() -> (ApiState, Arc<Mutex<Vec<bool>>>, Arc<Mutex<Vec<u16>>>) {
+    fn api_state() -> (ApiState, RemovedData, RequestedTails) {
         let removed_data = Arc::new(Mutex::new(Vec::new()));
         let requested_tails = Arc::new(Mutex::new(Vec::new()));
         let state = ApiState::new(
