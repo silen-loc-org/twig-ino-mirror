@@ -143,7 +143,8 @@
     }
   }
 
-  async function api(path, { method = "GET", body } = {}) {
+  /** Calls the server through the console. `root` is `/api/v1` unless a console route is named. */
+  async function api(path, { method = "GET", body, root = "/api/v1" } = {}) {
     const headers = {};
     const init = { method, headers, cache: "no-store" };
     if (body !== undefined) {
@@ -152,7 +153,7 @@
     }
     let response;
     try {
-      response = await fetch(`/api/v1${path}`, init);
+      response = await fetch(`${root}${path}`, init);
     } catch {
       throw new ApiError(0, "console_offline", "The console stopped responding. Check the terminal running ino once server ui.");
     }
@@ -1413,6 +1414,219 @@
     );
   }
 
+  // ---------- Deploy from Git ----------
+
+  /** The repository being deployed: its URL and the last successful check. */
+  const repo = { url: "", view: null, busy: false };
+
+  function initDeploy() {
+    $("repo-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      const url = String(new FormData(event.currentTarget).get("url") || "").trim();
+      if (url) checkRepo(url);
+    });
+  }
+
+  function setDeployStatus(text) {
+    $("deploy-status").textContent = text;
+  }
+
+  /** Shows an error above the result. Build output can span lines, so it keeps its line breaks. */
+  function showRepoError(message) {
+    const node = $("repo-error");
+    node.textContent = message || "";
+    node.hidden = !message;
+  }
+
+  async function checkRepo(url) {
+    repo.url = url;
+    repo.busy = true;
+    $("repo-check").disabled = true;
+    setDeployStatus("Cloning or updating the repository…");
+    try {
+      repo.view = await api("/repos/inspect", { method: "POST", body: { url }, root: "/_console" });
+      showRepoError("");
+    } catch (error) {
+      if (!(await recoverFromRestart(error))) {
+        repo.view = null;
+        showRepoError(error.message);
+      }
+    } finally {
+      repo.busy = false;
+      $("repo-check").disabled = false;
+      setDeployStatus("");
+      renderRepo();
+    }
+  }
+
+  function renderRepo() {
+    const panel = $("repo-result");
+    const view = repo.view;
+    if (!view) {
+      panel.hidden = true;
+      fill(panel);
+      return;
+    }
+    panel.hidden = false;
+    fill(
+      panel,
+      el(
+        "dl",
+        { class: "facts" },
+        fact("Repository", repo.url, true),
+        fact("Branch", view.subject ? `${view.branch} · ${view.subject}` : view.branch),
+        fact("Commit", view.commit.slice(0, 12), true),
+        fact("Version", view.version, true),
+        fact("Image", view.image, true),
+        fact("Folder", view.folder, true),
+      ),
+      view.deployments.length ? updateForm(view) : createForm(view),
+    );
+    syncTarget();
+  }
+
+  /** The form for a repository with no app on the server: a hostname, environment and two toggles. */
+  function createForm(view) {
+    return el(
+      "form",
+      { class: "repo-action", id: "repo-action", onsubmit: deployRepo },
+      el(
+        "p",
+        { class: "note quiet" },
+        `Nothing on the server runs this repository yet. Creating the app builds ${view.image}:${view.version}, pushes it, and starts it.`,
+      ),
+      el(
+        "div",
+        { class: "form" },
+        el(
+          "label",
+          { class: "field" },
+          el("span", {}, "Hostname"),
+          el("input", { name: "host", required: true, placeholder: "app.example.com", autocomplete: "off", spellcheck: "false" }),
+        ),
+        el(
+          "label",
+          { class: "field wide" },
+          el("span", {}, "Environment ", el("small", {}, "optional · one NAME=value per line")),
+          el("textarea", { name: "env", rows: "5", placeholder: "RAILS_ENV=production", spellcheck: "false" }),
+        ),
+      ),
+      el(
+        "div",
+        { class: "toggles" },
+        el("label", { class: "toggle" }, el("input", { type: "checkbox", name: "tls", checked: true }), el("span", {}, "Serve over HTTPS")),
+        el("label", { class: "toggle" }, el("input", { type: "checkbox", name: "autoUpdate" }), el("span", {}, "Update when the image changes")),
+      ),
+      el(
+        "div",
+        { class: "form-actions" },
+        el("button", { class: "btn primary", type: "submit", id: "repo-submit" }, "Create app"),
+      ),
+    );
+  }
+
+  /** The form for a repository that already has apps: pick one when several run it, then deploy. */
+  function updateForm(view) {
+    const deployments = view.deployments;
+    const picker =
+      deployments.length > 1
+        ? el(
+            "label",
+            { class: "field" },
+            el("span", {}, "App to update"),
+            el(
+              "select",
+              { name: "host", onchange: syncTarget },
+              deployments.map((deployment) =>
+                el("option", { value: deployment.host, text: `${deployment.host} · ${deployment.version}` }),
+              ),
+            ),
+          )
+        : el("input", { type: "hidden", name: "host", value: deployments[0].host });
+    return el(
+      "form",
+      { class: "repo-action", id: "repo-action", onsubmit: deployRepo },
+      picker,
+      el("p", { class: "note quiet", id: "repo-target" }),
+      el(
+        "div",
+        { class: "form-actions" },
+        el("button", { class: "btn primary", type: "submit", id: "repo-submit" }, "Deploy"),
+      ),
+    );
+  }
+
+  /** Shows what the chosen app would get, and disables the button when there is nothing to deploy. */
+  function syncTarget() {
+    const view = repo.view;
+    const form = $("repo-action");
+    if (!view || !form || !view.deployments.length) return;
+    const host = String(new FormData(form).get("host") || "");
+    const target = view.deployments.find((deployment) => deployment.host === host);
+    const submit = $("repo-submit");
+    if (!target) return;
+    if (target.current) {
+      $("repo-target").textContent = `${host} already runs ${view.version}. Nothing to deploy.`;
+      submit.textContent = "Up to date";
+      submit.disabled = true;
+    } else {
+      $("repo-target").textContent = `${host} runs ${target.version}. Deploying builds ${view.version} and replaces it.`;
+      submit.textContent = `Deploy ${view.version}`;
+      submit.disabled = repo.busy;
+    }
+  }
+
+  async function deployRepo(event) {
+    event.preventDefault();
+    if (repo.busy || !repo.view) return;
+    const view = repo.view;
+    const data = new FormData(event.currentTarget);
+    const body = { url: repo.url, host: String(data.get("host") || "").trim() };
+    if (!view.deployments.length) {
+      const pairs = parseEnvText(String(data.get("env") || ""));
+      const malformed = pairs.filter((pair) => pair.error !== undefined).length;
+      if (malformed) {
+        toast(`Check ${plural(malformed, "line")}: each needs NAME=value.`, "warn");
+        return;
+      }
+      const env = {};
+      for (const pair of pairs) env[pair.key] = pair.value;
+      Object.assign(body, {
+        env,
+        tls: data.get("tls") === "on",
+        autoUpdate: data.get("autoUpdate") === "on",
+      });
+    }
+
+    const submit = $("repo-submit");
+    repo.busy = true;
+    showRepoError("");
+    $("repo-check").disabled = true;
+    submit.disabled = true;
+    setDeployStatus("Building and pushing the image. This can take several minutes.");
+    let deployed = false;
+    try {
+      const outcome = await api("/repos/deploy", { method: "POST", body, root: "/_console" });
+      if (outcome.action === "created") toast(`Created ${outcome.app.name} at ${outcome.app.host} on ${outcome.version}.`);
+      else if (outcome.action === "updated") toast(`Updated ${outcome.app.host} to ${outcome.version}.`);
+      else toast(`${outcome.host} already runs ${outcome.version}.`);
+      deployed = true;
+    } catch (error) {
+      if (!(await recoverFromRestart(error))) showRepoError(error.message);
+    } finally {
+      repo.busy = false;
+      $("repo-check").disabled = false;
+      setDeployStatus("");
+    }
+    if (deployed) {
+      await loadApps({ quiet: true });
+      await checkRepo(repo.url);
+    } else {
+      submit.disabled = false;
+      syncTarget();
+    }
+  }
+
   // ---------- Dialogs ----------
 
   let pendingRemoval = null;
@@ -1545,6 +1759,7 @@
     initDialogs();
     initViews();
     initFeed();
+    initDeploy();
 
     document.querySelectorAll(".tab").forEach((tab) => {
       tab.addEventListener("click", () => {

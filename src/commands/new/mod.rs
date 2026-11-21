@@ -72,9 +72,13 @@ pub enum ProjectKind {
 
 impl ProjectKind {
     pub fn detect() -> Result<Self, Box<dyn Error>> {
-        if std::path::Path::new("build.zig.zon").is_file() {
+        Self::detect_in(std::path::Path::new("."))
+    }
+
+    pub fn detect_in(dir: &std::path::Path) -> Result<Self, Box<dyn Error>> {
+        if dir.join("build.zig.zon").is_file() {
             Ok(Self::Zig)
-        } else if std::path::Path::new("Cargo.toml").is_file() {
+        } else if dir.join("Cargo.toml").is_file() {
             Ok(Self::Rust)
         } else {
             Err(
@@ -102,11 +106,14 @@ pub struct VersionInfo {
 
 /// Read the version from the detected project manifest.
 pub fn current_version() -> Result<Semver, Box<dyn Error>> {
-    match ProjectKind::detect()? {
-        ProjectKind::Rust => current_version_from_manifest(std::path::Path::new("Cargo.toml")),
-        ProjectKind::Zig => {
-            current_version_from_zig_manifest(std::path::Path::new("build.zig.zon"))
-        }
+    current_version_in(std::path::Path::new("."))
+}
+
+/// Read the version from the project manifest in `dir`.
+pub fn current_version_in(dir: &std::path::Path) -> Result<Semver, Box<dyn Error>> {
+    match ProjectKind::detect_in(dir)? {
+        ProjectKind::Rust => current_version_from_manifest(&dir.join("Cargo.toml")),
+        ProjectKind::Zig => current_version_from_zig_manifest(&dir.join("build.zig.zon")),
     }
 }
 

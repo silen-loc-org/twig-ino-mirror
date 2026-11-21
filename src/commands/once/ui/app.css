@@ -1235,6 +1235,48 @@ code,
   font-family: var(--sans);
 }
 
+/* Deploy from Git */
+
+.repo-source {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: end;
+}
+
+.repo-error {
+  white-space: pre-wrap;
+  color: var(--ink);
+  background: var(--rose-soft);
+  overflow-wrap: anywhere;
+  margin: 18px 0 0;
+}
+
+.repo-result {
+  display: grid;
+  gap: 18px;
+  margin-top: 22px;
+}
+
+.repo-result .facts {
+  margin: 0;
+}
+
+.repo-action {
+  display: grid;
+  gap: 16px;
+}
+
+.repo-action .note {
+  margin: 0;
+}
+
+@media (max-width: 640px) {
+  .repo-source {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 mark {
   padding: 0 2px;
   border-radius: 4px;
