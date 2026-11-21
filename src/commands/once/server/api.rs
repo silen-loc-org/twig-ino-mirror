@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, future::Future, net::SocketAddr, pin::Pin, sync::Arc};
+use std::{
+    collections::BTreeMap, fmt::Display, future::Future, net::SocketAddr, pin::Pin, sync::Arc,
+    time::Instant,
+};
 
 use actix_web::{
     App, Error, HttpResponse, HttpServer,
@@ -592,33 +595,49 @@ async fn put_env(
     host: web::Path<String>,
     request: web::Json<EnvRequest>,
 ) -> HttpResponse {
+    let host = host.into_inner();
     let request = request.into_inner();
+    let deployment = Deployment::start("environment update", &host, "(current)");
     if let Err(message) = validate_env(&request.env) {
+        deployment.failed(message);
         return bad_request(message);
     }
-    match state
-        .app_manager
-        .set_environment(host.into_inner(), request.env)
-        .await
-    {
-        Ok(environment) => HttpResponse::Ok().json(environment),
-        Err(error) => error_response(&error),
+    match state.app_manager.set_environment(host, request.env).await {
+        Ok(environment) => {
+            deployment.succeeded();
+            HttpResponse::Ok().json(environment)
+        }
+        Err(error) => {
+            deployment.failed(&error);
+            error_response(&error)
+        }
     }
 }
 
 async fn deploy_app(state: web::Data<ApiState>, request: web::Json<DeployRequest>) -> HttpResponse {
     let request = request.into_inner();
+    let deployment = Deployment::start("deploy", &request.settings.host, &request.image);
     if request.image.trim().is_empty() {
+        deployment.failed("image is required");
         return bad_request("image is required");
     }
     let flags = match request.settings.into_flags(&request.image) {
         Ok(flags) => flags,
-        Err(message) => return bad_request(message),
+        Err(message) => {
+            deployment.failed(message);
+            return bad_request(message);
+        }
     };
 
     match state.app_manager.deploy(request.image, flags).await {
-        Ok(app) => HttpResponse::Created().json(app),
-        Err(error) => error_response(&error),
+        Ok(app) => {
+            deployment.succeeded();
+            HttpResponse::Created().json(app)
+        }
+        Err(error) => {
+            deployment.failed(&error);
+            error_response(&error)
+        }
     }
 }
 
@@ -627,17 +646,30 @@ async fn update_app(
     host: web::Path<String>,
     request: web::Json<UpdateRequest>,
 ) -> HttpResponse {
+    let host = host.into_inner();
     let request = request.into_inner();
+    let deployment = Deployment::start(
+        "update",
+        &host,
+        request.image.as_deref().unwrap_or("(current)"),
+    );
     if request
         .image
         .as_deref()
         .is_some_and(|image| image.trim().is_empty())
     {
+        deployment.failed("image must not be empty");
         return bad_request("image must not be empty");
     }
-    match state.app_manager.update(host.into_inner(), request).await {
-        Ok(app) => HttpResponse::Ok().json(app),
-        Err(error) => error_response(&error),
+    match state.app_manager.update(host, request).await {
+        Ok(app) => {
+            deployment.succeeded();
+            HttpResponse::Ok().json(app)
+        }
+        Err(error) => {
+            deployment.failed(&error);
+            error_response(&error)
+        }
     }
 }
 
@@ -737,6 +769,47 @@ fn bad_request(message: &'static str) -> HttpResponse {
             message,
         },
     })
+}
+
+/// One request that changes what runs on the server. Its outcome is written to
+/// the server's output, which Docker keeps, so `ino once logs` and the console
+/// show whether each deployment worked and why a failed one did not.
+struct Deployment {
+    action: &'static str,
+    host: String,
+    image: String,
+    started: Instant,
+}
+
+impl Deployment {
+    fn start(action: &'static str, host: &str, image: &str) -> Self {
+        Self {
+            action,
+            host: host.to_owned(),
+            image: image.to_owned(),
+            started: Instant::now(),
+        }
+    }
+
+    fn succeeded(&self) {
+        println!(
+            "ino: {} succeeded: host={} image={} in {:.2?}",
+            self.action,
+            self.host,
+            self.image,
+            self.started.elapsed()
+        );
+    }
+
+    fn failed(&self, reason: impl Display) {
+        eprintln!(
+            "ino: {} failed: host={} image={} in {:.2?}: {reason}",
+            self.action,
+            self.host,
+            self.image,
+            self.started.elapsed()
+        );
+    }
 }
 
 /// Checks names and values before they reach Docker. Names follow the portable
