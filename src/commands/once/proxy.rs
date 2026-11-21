@@ -56,28 +56,7 @@ pub async fn boot(namespace: &mut Namespace) -> Result<(), OnceError> {
         "443/tcp".to_owned(),
         format!("{}/tcp", settings.metrics_port),
     ];
-    let mut port_bindings = HashMap::new();
-    port_bindings.insert(
-        "80/tcp".to_owned(),
-        Some(vec![PortBinding {
-            host_ip: None,
-            host_port: Some(settings.http_port.to_string()),
-        }]),
-    );
-    port_bindings.insert(
-        "443/tcp".to_owned(),
-        Some(vec![PortBinding {
-            host_ip: None,
-            host_port: Some(settings.https_port.to_string()),
-        }]),
-    );
-    port_bindings.insert(
-        format!("{}/tcp", settings.metrics_port),
-        Some(vec![PortBinding {
-            host_ip: Some("127.0.0.1".to_owned()),
-            host_port: Some(settings.metrics_port.to_string()),
-        }]),
-    );
+    let port_bindings = proxy_port_bindings(&settings);
 
     let config = ContainerCreateBody {
         image: Some(PROXY_IMAGE.to_owned()),
@@ -129,6 +108,32 @@ pub async fn boot(namespace: &mut Namespace) -> Result<(), OnceError> {
     }
     namespace.proxy_settings = Some(settings);
     Ok(())
+}
+
+fn proxy_port_bindings(settings: &ProxySettings) -> HashMap<String, Option<Vec<PortBinding>>> {
+    let mut port_bindings = HashMap::new();
+    port_bindings.insert(
+        "80/tcp".to_owned(),
+        Some(vec![PortBinding {
+            host_ip: None,
+            host_port: Some(settings.http_port.to_string()),
+        }]),
+    );
+    port_bindings.insert(
+        "443/tcp".to_owned(),
+        Some(vec![PortBinding {
+            host_ip: None,
+            host_port: Some(settings.https_port.to_string()),
+        }]),
+    );
+    port_bindings.insert(
+        format!("{}/tcp", settings.metrics_port),
+        Some(vec![PortBinding {
+            host_ip: Some("127.0.0.1".to_owned()),
+            host_port: Some(settings.metrics_port.to_string()),
+        }]),
+    );
+    port_bindings
 }
 
 /// The Docker-network address of a container's HTTP listener, as kamal-proxy

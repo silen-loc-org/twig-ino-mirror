@@ -169,7 +169,7 @@ pub fn read_metadata(path: &Path) -> Result<RestoreMetadata, OnceError> {
                 path.display()
             )));
         }
-        let mut contents = Vec::with_capacity(entry.size() as usize);
+        let mut contents = Vec::with_capacity(usize::try_from(entry.size()).unwrap_or_default());
         entry.read_to_end(&mut contents)?;
         *destination = Some(contents);
         if app_settings.is_some() && volume_keys.is_some() {

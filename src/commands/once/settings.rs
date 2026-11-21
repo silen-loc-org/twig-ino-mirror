@@ -97,10 +97,10 @@ impl SettingsFlags {
     ) -> Result<AppSettings, OnceError> {
         let mut settings = existing.clone();
         if let Some(image) = new_image {
-            settings.image = image.to_owned();
+            image.clone_into(&mut settings.image);
         }
         if let Some(host) = &self.host {
-            settings.host = host.clone();
+            settings.host.clone_from(host);
         }
         if let Some(disable_tls) = self.disable_tls {
             settings.disable_tls = disable_tls;
@@ -109,19 +109,19 @@ impl SettingsFlags {
             settings.env_vars = parse_env_vars(env)?;
         }
         if let Some(value) = &self.smtp_server {
-            settings.smtp.server = value.clone();
+            settings.smtp.server.clone_from(value);
         }
         if let Some(value) = &self.smtp_port {
-            settings.smtp.port = value.clone();
+            settings.smtp.port.clone_from(value);
         }
         if let Some(value) = &self.smtp_username {
-            settings.smtp.username = value.clone();
+            settings.smtp.username.clone_from(value);
         }
         if let Some(value) = &self.smtp_password {
-            settings.smtp.password = value.clone();
+            settings.smtp.password.clone_from(value);
         }
         if let Some(value) = &self.smtp_from {
-            settings.smtp.from = value.clone();
+            settings.smtp.from.clone_from(value);
         }
         if let Some(value) = self.cpus {
             settings.resources.cpus = value;

@@ -202,7 +202,7 @@ pub async fn restore(
         settings.keys = backup.volume_keys;
     }
     if settings.keys == Keys::default() {
-        settings.keys.regenerate(true, true)?;
+        settings.keys.regenerate(true, true);
     }
     let registry = (!settings.registry.username.is_empty()).then_some(&settings.registry);
     namespace
@@ -530,7 +530,7 @@ async fn deploy_inner(
     }
 
     let mut settings = flags.build_settings(name.clone(), image, host.clone())?;
-    settings.keys.regenerate(true, true)?;
+    settings.keys.regenerate(true, true);
     let registry = (!settings.registry.username.is_empty()).then_some(&settings.registry);
     namespace
         .engine
@@ -599,7 +599,7 @@ pub async fn setup_server(
         .env_vars
         .insert("PORT".to_owned(), port.to_string());
     if settings.keys == Keys::default() {
-        settings.keys.regenerate(true, true)?;
+        settings.keys.regenerate(true, true);
     }
 
     if !namespace.engine.image_exists(image).await? {
@@ -809,7 +809,7 @@ pub async fn reset_keys(namespace: &mut Namespace, args: &KeysResetArgs) -> Resu
     }
     namespace.setup().await?;
     let mut settings = app.settings.clone();
-    settings.keys.regenerate(args.secret_key_base, args.vapid)?;
+    settings.keys.regenerate(args.secret_key_base, args.vapid);
     redeploy_keys(namespace, app, settings, "Reset keys for").await
 }
 
@@ -1120,7 +1120,7 @@ async fn verify_readiness(url: &str) -> Result<(), OnceError> {
         .timeout(Duration::from_secs(5))
         .build()
         .map_err(|error| OnceError::Docker(error.to_string()))?;
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = Instant::now() + Duration::from_mins(2);
 
     loop {
         let last_failure = match client.get(format!("{url}/up")).send().await {

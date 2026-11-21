@@ -1,10 +1,7 @@
-use std::error::Error;
-
 const GUIDANCE: &str = include_str!("../../skills/ino-once/SKILL.md");
 
-pub fn run() -> Result<(), Box<dyn Error>> {
+pub fn run() {
     print!("{GUIDANCE}");
-    Ok(())
 }
 
 #[cfg(test)]

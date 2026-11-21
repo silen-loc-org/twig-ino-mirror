@@ -1,10 +1,10 @@
-use std::{ffi::OsString, path::PathBuf, process::Command};
+use std::{ffi::OsString, path::Path, process::Command};
 
 use super::error::OnceError;
 
 pub fn run() -> Result<(), OnceError> {
     let status = if let Some(script) = std::env::var_os("INO_SELF_UPDATE_SCRIPT") {
-        run_script(PathBuf::from(script))?
+        run_script(Path::new(&script))?
     } else {
         run_cargo_update()?
     };
@@ -16,8 +16,8 @@ pub fn run() -> Result<(), OnceError> {
     Ok(())
 }
 
-fn run_script(script: PathBuf) -> Result<std::process::ExitStatus, OnceError> {
-    Command::new(&script).status().map_err(|error| {
+fn run_script(script: &Path) -> Result<std::process::ExitStatus, OnceError> {
+    Command::new(script).status().map_err(|error| {
         OnceError::Context(
             crate::error::ContextError::new(
                 format!("starting self-update script `{}`", script.display()),

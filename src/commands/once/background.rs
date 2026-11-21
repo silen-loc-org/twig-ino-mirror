@@ -17,7 +17,7 @@ use super::{
 
 use crate::error::ContextError;
 
-const CHECK_INTERVAL: Duration = Duration::from_secs(5 * 60);
+const CHECK_INTERVAL: Duration = Duration::from_mins(5);
 const SYSTEMD_DIR: &str = "/etc/systemd/system";
 const LAUNCHD_DIR: &str = "/Library/LaunchDaemons";
 const LAUNCHD_PREFIX: &str = "com.basecamp.";
@@ -141,7 +141,7 @@ impl ServiceManager {
         match self.kind {
             ServiceKind::Systemd => Path::new(SYSTEMD_DIR).join(format!("{name}.service")),
             ServiceKind::Launchd => {
-                Path::new(LAUNCHD_DIR).join(format!("{}{name}.plist", LAUNCHD_PREFIX))
+                Path::new(LAUNCHD_DIR).join(format!("{LAUNCHD_PREFIX}{name}.plist"))
             }
         }
     }
@@ -162,13 +162,13 @@ impl ServiceManager {
         }
         let result = match self.kind {
             ServiceKind::Systemd => {
-                self.command("systemctl", &["daemon-reload"])?;
-                self.command(
+                Self::command("systemctl", &["daemon-reload"])?;
+                Self::command(
                     "systemctl",
                     &["enable", "--now", &format!("{name}.service")],
                 )
             }
-            ServiceKind::Launchd => self.command(
+            ServiceKind::Launchd => Self::command(
                 "launchctl",
                 &["bootstrap", "system", path.to_string_lossy().as_ref()],
             ),
@@ -184,16 +184,16 @@ impl ServiceManager {
         let path = self.service_path(name);
         match self.kind {
             ServiceKind::Systemd => {
-                self.command(
+                Self::command(
                     "systemctl",
                     &["disable", "--now", &format!("{name}.service")],
                 )?;
                 remove_service_file(&path)?;
-                self.command("systemctl", &["daemon-reload"])
+                Self::command("systemctl", &["daemon-reload"])
             }
             ServiceKind::Launchd => {
                 let label = format!("{LAUNCHD_PREFIX}{name}");
-                self.command("launchctl", &["bootout", &format!("system/{label}")])?;
+                Self::command("launchctl", &["bootout", &format!("system/{label}")])?;
                 remove_service_file(&path)
             }
         }
@@ -201,24 +201,24 @@ impl ServiceManager {
 
     fn stop_service(&self, name: &str) -> Result<(), OnceError> {
         match self.kind {
-            ServiceKind::Systemd => self.command(
+            ServiceKind::Systemd => Self::command(
                 "systemctl",
                 &["disable", "--now", &format!("{name}.service")],
             ),
             ServiceKind::Launchd => {
                 let label = format!("{LAUNCHD_PREFIX}{name}");
-                self.command("launchctl", &["bootout", &format!("system/{label}")])
+                Self::command("launchctl", &["bootout", &format!("system/{label}")])
             }
         }
     }
 
     fn start_service(&self, name: &str) -> Result<(), OnceError> {
         match self.kind {
-            ServiceKind::Systemd => self.command(
+            ServiceKind::Systemd => Self::command(
                 "systemctl",
                 &["enable", "--now", &format!("{name}.service")],
             ),
-            ServiceKind::Launchd => self.command(
+            ServiceKind::Launchd => Self::command(
                 "launchctl",
                 &[
                     "bootstrap",
@@ -229,7 +229,7 @@ impl ServiceManager {
         }
     }
 
-    fn command(&self, program: &str, args: &[&str]) -> Result<(), OnceError> {
+    fn command(program: &str, args: &[&str]) -> Result<(), OnceError> {
         let status = Command::new(program).args(args).status().map_err(|error| {
             OnceError::Context(
                 ContextError::new(format!("starting service manager `{program}`"), error)
@@ -471,7 +471,7 @@ async fn wait_or_shutdown() -> Result<bool, OnceError> {
                 Ok(true)
             }
             _ = terminate.recv() => Ok(true),
-            _ = tokio::time::sleep(CHECK_INTERVAL) => Ok(false),
+            () = tokio::time::sleep(CHECK_INTERVAL) => Ok(false),
         }
     }
     #[cfg(not(unix))]
@@ -481,7 +481,7 @@ async fn wait_or_shutdown() -> Result<bool, OnceError> {
                 result.map_err(|error| OnceError::Io(format!("registering Ctrl-C handler: {error}")))?;
                 Ok(true)
             }
-            _ = tokio::time::sleep(CHECK_INTERVAL) => Ok(false),
+            () = tokio::time::sleep(CHECK_INTERVAL) => Ok(false),
         }
     }
 }
@@ -493,8 +493,8 @@ mod tests {
     use crate::error::format_cli_error;
 
     use super::{
-        ServiceKind, ServiceManager, launchd_plist, require_handoff_confirmation, systemd_escape,
-        systemd_unit, write_service_file,
+        ServiceManager, launchd_plist, require_handoff_confirmation, systemd_escape, systemd_unit,
+        write_service_file,
     };
 
     #[test]
@@ -546,12 +546,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn missing_service_manager_reports_program_and_os_cause() {
-        let manager = ServiceManager {
-            kind: ServiceKind::Systemd,
-        };
-        let error = manager
-            .command("ino-service-manager-that-does-not-exist", &[])
-            .unwrap_err();
+        let error =
+            ServiceManager::command("ino-service-manager-that-does-not-exist", &[]).unwrap_err();
         let report = format_cli_error(&error);
 
         assert!(
