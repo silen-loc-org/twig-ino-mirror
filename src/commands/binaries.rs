@@ -9,7 +9,10 @@ use std::{
 use reqwest::header::CONTENT_TYPE;
 use serde::Deserialize;
 
-use crate::{commands::progress::Spinner, error::ContextError};
+use crate::{
+    commands::progress::{self, Spinner},
+    error::ContextError,
+};
 
 /// Twig's binary registry accepts at most 512 MiB per asset.
 const MAX_BINARY_BYTES: u64 = 512 * 1024 * 1024;
@@ -72,7 +75,7 @@ pub fn load() -> Result<Option<Upload>, Box<dyn Error>> {
         return Ok(None);
     };
     let Some(token) = twig_token() else {
-        println!("skipping binary build and upload: TWIG_TOKEN is not set");
+        progress::notice("skipping binary build and upload: TWIG_TOKEN is not set");
         return Ok(None);
     };
     Ok(Some(Upload { settings, token }))
@@ -85,7 +88,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         "no [package.metadata.ino.binaries] section in Cargo.toml; add a registry, namespace, repository, and targets",
     )?;
     let Some(token) = twig_token() else {
-        println!("skipping binary build and upload: TWIG_TOKEN is not set");
+        progress::notice("skipping binary build and upload: TWIG_TOKEN is not set");
         return Ok(());
     };
     let version = settings.version.clone();
@@ -152,13 +155,17 @@ impl Upload {
     }
 
     fn build(&self, target: &str) -> Result<PathBuf, Box<dyn Error>> {
-        println!("building {} for {target}", self.settings.package);
-        let status = Command::new("cargo")
-            .args(["build", "--release", "--locked", "--target", target])
-            .status()
-            .map_err(|error| {
-                ContextError::new(format!("starting `cargo build` for {target}"), error)
-            })?;
+        progress::notice(&format!("building {} for {target}", self.settings.package));
+        let status = progress::run_command(Command::new("cargo").args([
+            "build",
+            "--release",
+            "--locked",
+            "--target",
+            target,
+        ]))
+        .map_err(|error| {
+            ContextError::new(format!("starting `cargo build` for {target}"), error)
+        })?;
         if !status.success() {
             return Err(format!("`cargo build` for {target} failed ({status})").into());
         }
@@ -201,10 +208,10 @@ impl Upload {
         let response = response?;
         let status = response.status();
         if status.is_success() {
-            println!(
+            progress::notice(&format!(
                 "uploaded {filename} ({size} bytes) to {}/{} v{version}",
                 self.settings.config.namespace, self.settings.config.repository
-            );
+            ));
             return Ok(());
         }
         let detail = response.text().await.unwrap_or_default();

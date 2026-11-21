@@ -2,20 +2,33 @@ use std::{
     collections::HashMap,
     error::Error,
     fs,
-    io::{self, BufRead, IsTerminal, Write},
+    io::{self, BufRead, IsTerminal, Read, Write},
     net::ToSocketAddrs,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
 };
 
 use crate::commands::{
     new::Bump,
+    progress,
     release::{self, DeployAction, DeploymentTarget},
 };
 
-pub fn create() -> Result<(), Box<dyn Error>> {
+/// How `ino once remote create` gets its answers. Without options it asks on
+/// the terminal. A scripted run, such as the Ino console's, passes them instead.
+#[derive(Debug, Default)]
+pub struct CreateOptions {
+    /// `KEY=VALUE` lines for the app's environment. `-` reads them from stdin.
+    pub env_file: Option<PathBuf>,
+    /// Skip the confirmation prompts.
+    pub yes: bool,
+}
+
+pub fn create(options: &CreateOptions) -> Result<(), Box<dyn Error>> {
     let (remote, target) = read_deployment()?;
     let api_key = read_api_key()?;
+    let scripted = options.yes || options.env_file.is_some();
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -32,16 +45,23 @@ pub fn create() -> Result<(), Box<dyn Error>> {
         .into());
     }
 
-    if !host_resolves(&target.host)
-        && !confirm(&format!(
-            "{} does not resolve yet, so the first health check will likely fail and roll back. Continue? [y/N] ",
+    if !host_resolves(&target.host) {
+        let warning = format!(
+            "{} does not resolve yet, so the first health check will likely fail and roll back.",
             target.host
-        ))?
-    {
-        return Err("app creation cancelled".into());
+        );
+        if scripted {
+            progress::notice(&warning);
+        } else if !confirm(&format!("{warning} Continue? [y/N] "))? {
+            return Err("app creation cancelled".into());
+        }
     }
 
-    let env = read_environment()?;
+    let env = match &options.env_file {
+        Some(path) => read_environment_file(path)?,
+        None if scripted => HashMap::new(),
+        None => read_environment()?,
+    };
     let mut names = env.keys().cloned().collect::<Vec<_>>();
     names.sort();
     let environment = if names.is_empty() {
@@ -49,14 +69,52 @@ pub fn create() -> Result<(), Box<dyn Error>> {
     } else {
         names.join(", ")
     };
-    if !confirm(&format!(
-        "Release {remote} and create {} on {} with environment variables: {environment}? This commits and pushes Git and the image. [y/N] ",
-        target.host, target.server
-    ))? {
+    if !options.yes
+        && !confirm(&format!(
+            "Release {remote} and create {} on {} with environment variables: {environment}? This commits and pushes Git and the image. [y/N] ",
+            target.host, target.server
+        ))?
+    {
         return Err("app creation cancelled".into());
     }
 
     release::run_release(Bump::Auto, &DeployAction::Create { api_key, env })
+}
+
+/// Reads `KEY=VALUE` lines from `path`, or from stdin when `path` is `-`.
+/// Blank lines and lines starting with `#` are skipped. Error messages name
+/// the line but never its value, since values are secrets.
+fn read_environment_file(path: &Path) -> Result<HashMap<String, String>, Box<dyn Error>> {
+    let text = if path == Path::new("-") {
+        let mut text = String::new();
+        io::stdin().lock().read_to_string(&mut text)?;
+        text
+    } else {
+        fs::read_to_string(path)
+            .map_err(|error| format!("reading environment file {}: {error}", path.display()))?
+    };
+    parse_environment(&text)
+}
+
+fn parse_environment(text: &str) -> Result<HashMap<String, String>, Box<dyn Error>> {
+    let mut env = HashMap::new();
+    for (index, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        match line.split_once('=') {
+            Some((key, value)) if !key.trim().is_empty() => {
+                env.insert(key.trim().to_owned(), value.trim().to_owned());
+            }
+            _ => {
+                return Err(
+                    format!("environment file line {} must be KEY=VALUE", index + 1).into(),
+                );
+            }
+        }
+    }
+    Ok(env)
 }
 
 fn read_deployment() -> Result<(String, DeploymentTarget), Box<dyn Error>> {
@@ -139,4 +197,25 @@ fn set_echo(enabled: bool) -> bool {
 fn confirm(prompt: &str) -> io::Result<bool> {
     let answer = read_line(prompt)?;
     Ok(matches!(answer.to_ascii_lowercase().as_str(), "y" | "yes"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_environment;
+
+    #[test]
+    fn reads_key_value_lines_and_skips_blanks_and_comments() {
+        let env = parse_environment("# note\n\nRAILS_ENV = production\nTOKEN=a=b\n").unwrap();
+        assert_eq!(env.get("RAILS_ENV").map(String::as_str), Some("production"));
+        assert_eq!(env.get("TOKEN").map(String::as_str), Some("a=b"));
+        assert_eq!(env.len(), 2);
+    }
+
+    #[test]
+    fn names_the_line_of_a_malformed_entry_without_its_value() {
+        let error = parse_environment("OK=1\nsecret-value-here\n").unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("line 2"));
+        assert!(!message.contains("secret-value-here"));
+    }
 }

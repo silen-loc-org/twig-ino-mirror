@@ -12,6 +12,9 @@ mod error;
     about = "Tool to create version names, tags and numbers"
 )]
 struct Cli {
+    /// Print release progress as JSON lines on stdout, for programs that show it
+    #[arg(long, global = true, value_name = "FORMAT", value_parser = ["json"])]
+    events: Option<String>,
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -48,13 +51,16 @@ enum Commands {
 fn main() {
     if let Err(error) = run() {
         let exit_code = commands::once::exit_code(error.as_ref()).unwrap_or(1);
-        eprintln!("{}", error::format_cli_error(error.as_ref()));
+        let report = error::format_cli_error(error.as_ref());
+        commands::progress::error(&report);
+        eprintln!("{report}");
         std::process::exit(exit_code);
     }
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
     let cli = Cli::parse();
+    commands::progress::set_events_json(cli.events.is_some());
 
     // Running `ino` with no subcommand is the convenient automatic release mode.
     match cli.command.unwrap_or(Commands::Auto) {
