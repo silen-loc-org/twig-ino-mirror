@@ -123,6 +123,25 @@ sanitized JSON errors; error responses never include raw Docker messages or
 request settings. Missing applications return `404`, invalid state and hostname
 conflicts return `409`, and Docker/proxy failures return `502`.
 
+### Deployment outcomes
+
+Each request that deploys, updates, or redeploys an app through the API writes
+one line to the server's output, which Docker keeps:
+
+```text
+ino: deploy succeeded host=writer.example.com image=owner/app:1.2.3 in 4.12s
+ino: update failed host=writer.example.com image=(current) in 0.02s: I/O: …
+```
+
+Successes go to stdout and failures to stderr. A rejected request (bad
+settings, a missing image) is logged as a failure with the reason. Failures
+include the Once error text, such as the Docker message, so the cause shows up
+in the log even though the API response is sanitized. The server does not
+write environment values, passwords, or keys itself. `image=(current)` means the request did
+not name an image, so the app kept its current one. Read the lines with
+`GET /api/v1/apps/{host}/logs?timestamps=true` for the server app, or from the
+console's log view.
+
 ## Local console
 
 `ino once server ui start` runs a management page for the apps on an Ino server,
