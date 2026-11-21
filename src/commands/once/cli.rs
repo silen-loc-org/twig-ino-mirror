@@ -72,8 +72,21 @@ pub enum ServerCommand {
     Setup(ServerSetupArgs),
     /// Run the server inside its Once-managed container
     Serve,
-    /// Open a local console for managing apps on a remote Ino server
-    Ui(ServerUiArgs),
+    /// Manage the local console for apps on a remote Ino server
+    Ui {
+        #[command(subcommand)]
+        command: UiCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum UiCommand {
+    /// Start the console in the background
+    Start(ServerUiArgs),
+    /// Stop the background console
+    Stop,
+    /// Run the console in the foreground
+    Run(ServerUiArgs),
 }
 
 #[derive(Debug, Args)]

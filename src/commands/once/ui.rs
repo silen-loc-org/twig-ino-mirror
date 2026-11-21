@@ -2,8 +2,11 @@
 //!
 //! The console serves one page on 127.0.0.1 and forwards `/up` and `/api/v1`
 //! requests to the server. The bearer key is added here, so it never reaches
-//! the browser. Requests must carry a per-run token and a loopback Host header,
-//! which keeps other local origins and DNS rebinding out.
+//! the browser. Requests must use a loopback Host header and, when a browser
+//! sends an Origin, the console's own origin. That keeps other local origins,
+//! DNS rebinding and other websites out without a per-run token.
+
+mod service;
 
 use std::{
     net::SocketAddr,
@@ -11,6 +14,12 @@ use std::{
     time::Duration,
 };
 
+use super::{
+    cli::{ServerUiArgs, UiCommand},
+    error::OnceError,
+    remote,
+};
+use crate::commands::release;
 use actix_web::{
     App, Error, HttpRequest, HttpResponse, HttpServer,
     body::{EitherBody, MessageBody},
@@ -19,38 +28,41 @@ use actix_web::{
     middleware::{self, Next},
     web,
 };
-use rand::{Rng, distributions::Alphanumeric, thread_rng};
-use serde::Deserialize;
-use subtle::ConstantTimeEq;
-
-use super::{cli::ServerUiArgs, error::OnceError, remote};
-use crate::commands::release;
 
 const INDEX_HTML: &str = include_str!("ui/index.html");
 const STYLESHEET: &str = include_str!("ui/app.css");
 const SCRIPT: &str = include_str!("ui/app.js");
-const TOKEN_HEADER: &str = "x-ino-token";
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; \
      img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; \
      frame-ancestors 'none'";
 /// Long enough for `exec` commands; the server bounds their output itself.
 const UPSTREAM_TIMEOUT: Duration = Duration::from_mins(3);
 
-pub fn run(args: ServerUiArgs) -> Result<(), Box<dyn std::error::Error>> {
-    let ServerUiArgs {
-        server,
-        port,
-        no_open,
-    } = args;
-    if port == 0 {
+pub fn run(command: UiCommand) -> Result<(), Box<dyn std::error::Error>> {
+    match command {
+        UiCommand::Start(args) => service::start(&args),
+        UiCommand::Stop => service::stop(),
+        UiCommand::Run(args) => run_foreground(&args),
+    }
+}
+
+fn run_foreground(args: &ServerUiArgs) -> Result<(), Box<dyn std::error::Error>> {
+    let open = !args.no_open;
+    let (server, api_key) = prepare(args)?;
+    actix_web::rt::System::new().block_on(serve(server, api_key, args.port, open))?;
+    Ok(())
+}
+
+/// Checks the console settings and reads the server and key it manages.
+fn prepare(args: &ServerUiArgs) -> Result<(reqwest::Url, String), Box<dyn std::error::Error>> {
+    if args.port == 0 {
         return Err("console port must be between 1 and 65535".into());
     }
-    let server = resolve_server(server, std::env::var("INO_SERVER_URL").ok())
+    let server = resolve_server(args.server.clone(), std::env::var("INO_SERVER_URL").ok())
         .ok_or("pass --server or set INO_SERVER_URL to the Ino server URL")?;
     let server = release::parse_deployment_server(&server)?;
     let api_key = remote::read_api_key()?;
-    actix_web::rt::System::new().block_on(serve(server, api_key, port, !no_open))?;
-    Ok(())
+    Ok((server, api_key))
 }
 
 /// The flag wins; `INO_SERVER_URL` is used when the flag is absent or blank.
@@ -62,7 +74,6 @@ fn resolve_server(flag: Option<String>, env: Option<String>) -> Option<String> {
 struct ConsoleState {
     server: reqwest::Url,
     api_key: String,
-    token: String,
     port: u16,
     client: reqwest::Client,
 }
@@ -76,12 +87,26 @@ impl ConsoleState {
         host == format!("127.0.0.1:{}", self.port) || host == format!("localhost:{}", self.port)
     }
 
-    fn authorized(&self, request: &HttpRequest) -> bool {
-        let supplied = request
-            .headers()
-            .get(TOKEN_HEADER)
-            .and_then(|value| value.to_str().ok());
-        token_matches(&self.token, supplied)
+    fn is_local_origin(&self, origin: &str) -> bool {
+        origin
+            .strip_prefix("http://")
+            .is_some_and(|authority| self.is_local_host(authority))
+    }
+
+    /// Accepts requests addressed to this console. A browser sends `Origin` on
+    /// cross-site requests, so pages from other sites are refused.
+    fn accepts(&self, request: &ServiceRequest) -> bool {
+        let headers = request.headers();
+        let host = headers
+            .get(header::HOST)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|host| self.is_local_host(host));
+        let origin = headers.get(header::ORIGIN).is_none_or(|value| {
+            value
+                .to_str()
+                .is_ok_and(|origin| self.is_local_origin(origin))
+        });
+        host && origin
     }
 }
 
@@ -97,21 +122,19 @@ async fn serve(
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|error| OnceError::Io(format!("preparing the HTTP client: {error}")))?;
-    let token = session_token();
     let address = SocketAddr::from(([127, 0, 0, 1], port));
-    let url = format!("http://{address}/?token={token}");
+    let url = format!("http://{address}/");
     let origin = server.as_str().trim_end_matches('/').to_owned();
     let state = web::Data::new(ConsoleState {
         server,
         api_key,
-        token,
         port,
         client,
     });
     let http_server = HttpServer::new(move || {
         App::new()
             .app_data(state.clone())
-            .wrap(middleware::from_fn(require_local_host))
+            .wrap(middleware::from_fn(require_local_request))
             .configure(configure)
     })
     .bind(address)
@@ -138,17 +161,7 @@ fn configure(config: &mut web::ServiceConfig) {
         .route("/api/v1/{tail:.*}", web::route().to(forward));
 }
 
-#[derive(Deserialize)]
-struct TokenQuery {
-    token: Option<String>,
-}
-
-async fn index(state: web::Data<ConsoleState>, query: web::Query<TokenQuery>) -> HttpResponse {
-    if !token_matches(&state.token, query.token.as_deref()) {
-        return HttpResponse::Forbidden()
-            .content_type("text/plain; charset=utf-8")
-            .body("Open the address printed by `ino once server ui` to use the console.");
-    }
+async fn index() -> HttpResponse {
     page("text/html; charset=utf-8", INDEX_HTML)
 }
 
@@ -160,10 +173,7 @@ async fn script() -> HttpResponse {
     page("text/javascript; charset=utf-8", SCRIPT)
 }
 
-async fn session(state: web::Data<ConsoleState>, request: HttpRequest) -> HttpResponse {
-    if !state.authorized(&request) {
-        return unauthorized();
-    }
+async fn session(state: web::Data<ConsoleState>) -> HttpResponse {
     HttpResponse::Ok().json(serde_json::json!({ "server": state.origin() }))
 }
 
@@ -175,9 +185,6 @@ async fn forward(
     request: HttpRequest,
     body: web::Bytes,
 ) -> HttpResponse {
-    if !state.authorized(&request) {
-        return unauthorized();
-    }
     let Ok(method) = reqwest::Method::from_bytes(request.method().as_str().as_bytes()) else {
         return HttpResponse::MethodNotAllowed().finish();
     };
@@ -229,15 +236,6 @@ fn page(content_type: &'static str, body: &'static str) -> HttpResponse {
         .body(body)
 }
 
-fn unauthorized() -> HttpResponse {
-    HttpResponse::Unauthorized().json(serde_json::json!({
-        "error": {
-            "code": "console_session",
-            "message": "open the console from the address printed by ino once server ui"
-        }
-    }))
-}
-
 fn unreachable_server() -> HttpResponse {
     HttpResponse::BadGateway().json(serde_json::json!({
         "error": {
@@ -247,7 +245,7 @@ fn unreachable_server() -> HttpResponse {
     }))
 }
 
-async fn require_local_host<B>(
+async fn require_local_request<B>(
     request: ServiceRequest,
     next: Next<B>,
 ) -> Result<ServiceResponse<EitherBody<B>>, Error>
@@ -256,27 +254,13 @@ where
 {
     let local = request
         .app_data::<web::Data<ConsoleState>>()
-        .zip(request.headers().get(header::HOST))
-        .and_then(|(state, host)| host.to_str().ok().map(|host| state.is_local_host(host)))
-        .unwrap_or(false);
+        .is_some_and(|state| state.accepts(&request));
     if local {
         return Ok(next.call(request).await?.map_into_left_body());
     }
     Ok(request
         .into_response(HttpResponse::Forbidden().finish())
         .map_into_right_body())
-}
-
-fn token_matches(expected: &str, supplied: Option<&str>) -> bool {
-    supplied.is_some_and(|value| bool::from(expected.as_bytes().ct_eq(value.as_bytes())))
-}
-
-fn session_token() -> String {
-    thread_rng()
-        .sample_iter(Alphanumeric)
-        .take(48)
-        .map(char::from)
-        .collect()
 }
 
 fn open_browser(url: &str) {
@@ -296,7 +280,7 @@ fn open_browser(url: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_server, session_token, token_matches};
+    use super::resolve_server;
 
     #[test]
     fn server_comes_from_the_flag_then_the_environment() {
@@ -309,15 +293,5 @@ mod tests {
         assert_eq!(resolve_server(url(" "), url("https://b")), url("https://b"));
         assert_eq!(resolve_server(None, url("")), None);
         assert_eq!(resolve_server(None, None), None);
-    }
-
-    #[test]
-    fn session_tokens_are_long_random_and_compared_exactly() {
-        let token = session_token();
-        assert_eq!(token.len(), 48);
-        assert_ne!(token, session_token());
-        assert!(token_matches(&token, Some(&token)));
-        assert!(!token_matches(&token, Some("wrong")));
-        assert!(!token_matches(&token, None));
     }
 }

@@ -21,13 +21,6 @@
     refresh: "M20 12a8 8 0 1 1-2.3-5.6 M20 4v4.5h-4.5",
   };
 
-  const params = new URLSearchParams(location.search);
-  const token = params.get("token") || sessionStorage.getItem("ino.console-token") || "";
-  if (params.has("token")) {
-    sessionStorage.setItem("ino.console-token", token);
-    history.replaceState(null, "", "/");
-  }
-
   const state = {
     apps: [],
     filter: "all",
@@ -124,7 +117,7 @@
   }
 
   async function api(path, { method = "GET", body } = {}) {
-    const headers = { "x-ino-token": token };
+    const headers = {};
     const init = { method, headers, cache: "no-store" };
     if (body !== undefined) {
       headers["content-type"] = "application/json";
@@ -164,8 +157,6 @@
         return ["warn", "Server unreachable"];
       case "unauthorized":
         return ["error", "Key rejected by server"];
-      case "console_session":
-        return ["error", "Reopen the link from your terminal"];
       default:
         return ["ok", "Connected"];
     }
@@ -208,10 +199,7 @@
 
   async function loadSession() {
     try {
-      const response = await fetch("/_console/session", {
-        headers: { "x-ino-token": token },
-        cache: "no-store",
-      });
+      const response = await fetch("/_console/session", { cache: "no-store" });
       if (!response.ok) return;
       const data = await response.json();
       $("server-line").textContent = `Managing ${data.server}`;
@@ -222,11 +210,7 @@
 
   async function pulse() {
     try {
-      const response = await fetch("/up", { headers: { "x-ino-token": token }, cache: "no-store" });
-      if (response.status === 401) {
-        setLink("error", "Reopen the link from your terminal");
-        return;
-      }
+      const response = await fetch("/up", { cache: "no-store" });
       if (!response.ok) {
         setLink("warn", "Server unreachable");
         return;

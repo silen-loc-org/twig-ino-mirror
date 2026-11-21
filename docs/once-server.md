@@ -125,27 +125,37 @@ conflicts return `409`, and Docker/proxy failures return `502`.
 
 ## Local console
 
-`ino once server ui` serves a management page for the apps on an Ino server, on
-your own machine. The server comes from `--server`, or from `INO_SERVER_URL` when
-the flag is absent:
+`ino once server ui start` runs a management page for the apps on an Ino server,
+on your own machine, in the background. The server comes from `--server`, or
+from `INO_SERVER_URL` when the flag is absent:
 
 ```sh
 export INO_SERVER_URL="https://ino.example.com"
 export INO_API_KEY="…"   # or leave it unset to be prompted with hidden input
-ino once server ui
+ino once server ui start
+ino once server ui stop
 ```
 
-The console binds `127.0.0.1` (`--port`, default `7878`) and opens the page in
-your browser unless `--no-open` is given. It lists the apps, and for each one
-shows the environment (values hidden until you reveal them), overview and
-lifecycle, logs, a non-interactive command runner, and settings. New apps and
-removal are in the same page.
+`ino ui` is a shortcut for `ino once server ui start` and takes the same flags.
+
+`start` binds `127.0.0.1` (`--port`, default `7878`) and opens the page in your
+browser unless `--no-open` is given. It lists the apps, and for each one shows
+the environment (values hidden until you reveal them), overview and lifecycle,
+logs, a non-interactive command runner, and settings. New apps and removal are
+in the same page. `start` passes the bearer key to the background process
+through its environment, which only your user can read.
+
+The console keeps its PID and port in `console.pid` and its output in
+`console.log`, both in `$XDG_STATE_HOME/ino` (default `~/.local/state/ino`).
+`stop` ends the background console, and `start` reports an error if the port is
+already in use. `ino once server ui run` runs the console in the foreground
+instead; stop it with Ctrl+C.
 
 The bearer key stays in the console process and is never sent to the browser.
-The page is reachable only through the address the console prints, which
-carries a random token for that run, and only from `127.0.0.1` or `localhost`
-host names. Requests reach the server only on the `/up` and `/api/v1` paths.
-Stop the console with Ctrl+C; the token is discarded with it.
+The page needs no token. The console answers only for `127.0.0.1` or
+`localhost` host names, and it refuses requests whose `Origin` belongs to
+another site, so other websites cannot use it. Requests reach the server only
+on the `/up` and `/api/v1` paths.
 
 ## Release-triggered deployment
 

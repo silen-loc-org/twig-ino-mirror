@@ -1,4 +1,5 @@
 use clap::{Parser, Subcommand};
+use commands::once::cli::UiCommand;
 use std::error::Error;
 
 mod commands;
@@ -40,6 +41,8 @@ enum Commands {
     Major,
     /// Manage Once-compatible applications
     Once(Box<commands::once::cli::OnceCli>),
+    /// Start the local console in the background; same as `ino once server ui start`
+    Ui(commands::once::cli::ServerUiArgs),
 }
 
 fn main() {
@@ -64,6 +67,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         Commands::Minor => commands::release::run(commands::new::Bump::Minor)?,
         Commands::Major => commands::release::run(commands::new::Bump::Major)?,
         Commands::Once(cli) => commands::once::run(*cli)?,
+        Commands::Ui(args) => commands::once::run_ui(UiCommand::Start(args))?,
     }
 
     Ok(())

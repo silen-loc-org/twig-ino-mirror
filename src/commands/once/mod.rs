@@ -18,10 +18,15 @@ use std::{error::Error, sync::Arc};
 
 use cli::{
     BackgroundCommand, BackupArgs, DeployArgs, ExecArgs, HostArgs, KeysCommand, OnceCli,
-    OnceCommand, RemoteCommand, RemoveArgs, RestoreArgs, ServerCommand, TeardownArgs,
+    OnceCommand, RemoteCommand, RemoveArgs, RestoreArgs, ServerCommand, TeardownArgs, UiCommand,
 };
 use docker::DockerEngine;
 use error::OnceError;
+
+/// Runs the local console. `ino ui` and `ino once server ui` share this entry.
+pub fn run_ui(command: UiCommand) -> Result<(), Box<dyn Error>> {
+    ui::run(command)
+}
 
 pub fn run(cli: OnceCli) -> Result<(), Box<dyn Error>> {
     let OnceCli { namespace, command } = cli;
@@ -34,9 +39,9 @@ pub fn run(cli: OnceCli) -> Result<(), Box<dyn Error>> {
                 .map_err(|error| OnceError::context("starting the Ino management server", error))?;
         }
         Some(OnceCommand::Server {
-            command: ServerCommand::Ui(args),
+            command: ServerCommand::Ui { command },
         }) => {
-            ui::run(args)?;
+            ui::run(command)?;
         }
         Some(OnceCommand::Version) => {
             println!(
@@ -124,7 +129,7 @@ async fn run_docker_command(namespace: String, command: OnceCommand) -> Result<(
             command: ServerCommand::Serve,
         } => unreachable!("handled before Tokio runtime creation"),
         OnceCommand::Server {
-            command: ServerCommand::Ui(_),
+            command: ServerCommand::Ui { .. },
         } => unreachable!("handled before Docker setup"),
     }
     Ok(())
@@ -208,8 +213,13 @@ fn command_context(command: &OnceCommand) -> String {
             command: ServerCommand::Serve,
         } => "starting the Ino management server".into(),
         OnceCommand::Server {
-            command: ServerCommand::Ui(args),
-        } => format!("starting the Ino console for {:?}", args.server),
+            command: ServerCommand::Ui { command },
+        } => match command {
+            UiCommand::Start(args) | UiCommand::Run(args) => {
+                format!("starting the Ino console for {:?}", args.server)
+            }
+            UiCommand::Stop => "stopping the Ino console".into(),
+        },
         OnceCommand::Remote {
             command: RemoteCommand::Create,
         } => "creating the remote app".into(),

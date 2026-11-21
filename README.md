@@ -183,7 +183,7 @@ available; start, stop, restart, safe removal, non-interactive exec, and bounded
 logs are also available. Each app's environment variables can be read and
 replaced through `/api/v1/apps/{host}/env`. Release-triggered updates run after
 the normal image push when both opt-in labels are present. Run
-`ino once server ui --server https://ino.example.com` to manage the apps in a
+`ino once server ui start --server https://ino.example.com` to manage the apps in a
 local browser page. See [`docs/once-server.md`](docs/once-server.md).
 
 For an app image to deploy after release, add both `ino.deploy.server` and
