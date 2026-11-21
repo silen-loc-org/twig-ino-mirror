@@ -155,7 +155,42 @@ The bearer key stays in the console process and is never sent to the browser.
 The page needs no token. The console answers only for `127.0.0.1` or
 `localhost` host names, and it refuses requests whose `Origin` belongs to
 another site, so other websites cannot use it. Requests reach the server only
-on the `/up` and `/api/v1` paths.
+on the `/up` and `/api/v1` paths. The Deploy tab's `/_console/repos` routes
+run on this machine, as described below.
+
+### Deploy from Git
+
+The Deploy tab deploys a repository from any Git server. Paste its URL, then
+choose **Clone and check**. The console:
+
+1. clones the repository into `repos/` under the Ino state directory on this
+   machine (`~/.local/state/ino/repos` by default), or fetches the default
+   branch if it is already cloned, and reads the image name from the
+   Dockerfile's `LABEL remote`;
+2. finds the server's apps that run that image repository and compares their
+   versions with the cloned commit.
+
+Then **Create app** or **Deploy** builds the Dockerfile on this machine with
+`docker buildx build --push`, and asks the server to create the app with
+`POST /api/v1/apps` or update the matched app with `PATCH /api/v1/apps/{host}`.
+The server pulls the pushed image, as it does for a release.
+
+The version is the manifest version (`Cargo.toml` or `build.zig.zon`) with the
+short commit hash, for example `1.2.1-0123456789ab`. A repository without a
+manifest uses the short hash alone. Each commit gets its own tag, so a change
+without a version bump still deploys. Images are not tagged `latest`.
+
+The repository needs a root `Dockerfile` with `LABEL remote="registry/owner/app"`.
+This machine needs Docker with buildx and push access to that registry. Private
+repositories use this machine's Git credentials, such as SSH keys or a credential
+helper; the console never prompts for them. Only `https://`, `http://`, `ssh://`
+and `user@host:path` URLs are accepted.
+
+**Create app** appears only when no server app runs the repository's image. It
+asks for a hostname, environment variables, and the HTTPS and auto-update
+settings. When apps already run the image, the page offers **Deploy** for the
+one you pick, or for the only one, and it is disabled when that app already runs
+the current version.
 
 ## Release-triggered deployment
 

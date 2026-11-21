@@ -84,11 +84,25 @@
           </section>
         </div>
 
-        <section class="welcome" id="view-deploy" aria-labelledby="deploy-title" hidden>
-          <span class="welcome-mark" aria-hidden="true"></span>
-          <p class="eyebrow">Deploy</p>
-          <h2 id="deploy-title">Coming soon</h2>
-          <p>Deploying from the console is on its way. Until then, plant a new app with New app.</p>
+        <section class="page" id="view-deploy" aria-labelledby="deploy-title" hidden>
+          <header class="page-head">
+            <div>
+              <p class="eyebrow">Deploy</p>
+              <h2 id="deploy-title">Deploy from Git</h2>
+            </div>
+            <p class="muted" id="deploy-status" role="status"></p>
+          </header>
+
+          <form class="repo-source" id="repo-form">
+            <label class="field">
+              <span>Repository URL</span>
+              <input name="url" required placeholder="https://git.example.com/team/app.git or git@git.example.com:team/app.git" autocomplete="off" spellcheck="false" />
+            </label>
+            <button class="btn primary" type="submit" id="repo-check">Clone and check</button>
+          </form>
+
+          <p class="note repo-error" id="repo-error" role="alert" hidden></p>
+          <div class="repo-result" id="repo-result" hidden></div>
         </section>
 
         <section class="page" id="view-logs" aria-labelledby="logs-title" hidden>

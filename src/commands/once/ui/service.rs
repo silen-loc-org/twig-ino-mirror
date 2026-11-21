@@ -106,7 +106,7 @@ fn require_unix() -> Result<(), Box<dyn Error>> {
     }
 }
 
-fn state_dir() -> Result<PathBuf, Box<dyn Error>> {
+pub(super) fn state_dir() -> Result<PathBuf, Box<dyn Error>> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
