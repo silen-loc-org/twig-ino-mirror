@@ -179,37 +179,45 @@ run on this machine, as described below.
 
 ### Deploy from Git
 
-The Deploy tab deploys a repository from any Git server. Paste its URL, then
-choose **Clone and check**. The console:
+The Deploy tab deploys a repository from any Git server. Paste its URL and
+choose **Clone and check**. The console clones the repository into `repos/`
+under the Ino state directory on this machine (`~/.local/state/ino/repos` by
+default) and reads the Dockerfile. The page then shows the repository's branch,
+commit, and manifest version, plus the app on the server, if one runs.
 
-1. clones the repository into `repos/` under the Ino state directory on this
-   machine (`~/.local/state/ino/repos` by default), or fetches the default
-   branch if it is already cloned, and reads the image name from the
-   Dockerfile's `LABEL remote`;
-2. finds the server's apps that run that image repository and compares their
-   versions with the cloned commit.
+The deploy target comes from the Dockerfile's labels, as `ino` reads it:
 
-Then **Create app** or **Deploy** builds the Dockerfile on this machine with
-`docker buildx build --push`, and asks the server to create the app with
-`POST /api/v1/apps` or update the matched app with `PATCH /api/v1/apps/{host}`.
-The server pulls the pushed image, as it does for a release.
+```dockerfile
+LABEL remote="owner/app" \
+      ino.deploy.server="https://ino.example.com" \
+      ino.deploy.host="writer.example.com"
+```
 
-The version is the manifest version (`Cargo.toml` or `build.zig.zon`) with the
-short commit hash, for example `1.2.1-0123456789ab`. A repository without a
-manifest uses the short hash alone. Each commit gets its own tag, so a change
-without a version bump still deploys. Images are not tagged `latest`.
+`ino.deploy.server` must be the server this console manages. Without both
+labels the page shows what is missing and offers no action.
 
-The repository needs a root `Dockerfile` with `LABEL remote="registry/owner/app"`.
-This machine needs Docker with buildx and push access to that registry. Private
-repositories use this machine's Git credentials, such as SSH keys or a credential
-helper; the console never prompts for them. Only `https://`, `http://`, `ssh://`
-and `user@host:path` URLs are accepted.
+The action runs the same release as the terminal. **Create app** runs
+`ino once remote create` with the environment you enter. **Release and deploy**
+runs `ino` (automatic bump), which updates the app. Either one:
 
-**Create app** appears only when no server app runs the repository's image. It
-asks for a hostname, environment variables, and the HTTPS and auto-update
-settings. When apps already run the image, the page offers **Deploy** for the
-one you pick, or for the only one, and it is disabled when that app already runs
-the current version.
+1. bumps the version in the manifest, updates `Cargo.lock`, and commits;
+2. pushes the commit to the repository's remote;
+3. builds the Dockerfile with `docker buildx build --push` and tags it with the
+   new version and `latest`;
+4. asks the server to create the app or update it to the new image.
+
+Because the release commits and pushes to the repository's remote, the page
+asks for confirmation first. The console runs the `ino` binary it was started
+from, in the clone, with the console's server key. The repository's own
+credentials, such as SSH keys or a credential helper, are used for git.
+
+The page shows each step as it runs, with the command output. The same steps
+show in a terminal when `ino` runs with `--events json`, which prints one JSON
+object per line: `step`, `output`, `notice`, `done`, and `error`.
+
+**Release and deploy** is disabled when the app already runs the manifest
+version. Only `https://`, `http://`, `ssh://`, and `user@host:path` URLs are
+accepted. Only one deploy step runs at a time.
 
 ## Release-triggered deployment
 

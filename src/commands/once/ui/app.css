@@ -1271,6 +1271,88 @@ code,
   margin: 0;
 }
 
+.job {
+  display: grid;
+  gap: 12px;
+  margin-top: 22px;
+  padding: 16px 18px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+}
+
+.job h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.job-steps {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.job-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+}
+
+.job-step[data-state="running"] {
+  color: var(--ink);
+}
+
+.job-step[data-state="failed"] {
+  color: var(--rose);
+}
+
+.job-mark {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--line-strong);
+  box-sizing: border-box;
+}
+
+.job-step[data-state="running"] .job-mark {
+  border-color: var(--sage-soft);
+  border-top-color: var(--sage);
+  animation: job-spin 800ms linear infinite;
+}
+
+.job-step[data-state="done"] .job-mark {
+  background: var(--sage);
+  border-color: var(--sage);
+}
+
+.job-step[data-state="failed"] .job-mark {
+  background: var(--rose);
+  border-color: var(--rose);
+}
+
+.job-log {
+  margin: 0;
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@keyframes job-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .job-step[data-state="running"] .job-mark {
+    animation: none;
+  }
+}
+
 @media (max-width: 640px) {
   .repo-source {
     grid-template-columns: minmax(0, 1fr);

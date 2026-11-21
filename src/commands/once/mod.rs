@@ -50,9 +50,9 @@ pub fn run(cli: OnceCli) -> Result<(), Box<dyn Error>> {
             );
         }
         Some(OnceCommand::Remote {
-            command: RemoteCommand::Create,
+            command: RemoteCommand::Create { env_file, yes },
         }) => {
-            remote::create()?;
+            remote::create(&remote::CreateOptions { env_file, yes })?;
         }
         Some(OnceCommand::SelfUpdate) => {
             updater::run().map_err(|error| OnceError::context("updating Ino", error))?;
@@ -221,7 +221,7 @@ fn command_context(command: &OnceCommand) -> String {
             UiCommand::Stop => "stopping the Ino console".into(),
         },
         OnceCommand::Remote {
-            command: RemoteCommand::Create,
+            command: RemoteCommand::Create { .. },
         } => "creating the remote app".into(),
     }
 }

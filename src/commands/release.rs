@@ -1,4 +1,7 @@
-use std::{collections::HashMap, error::Error, fs, net::IpAddr, process::Command, time::Duration};
+use std::{
+    collections::HashMap, error::Error, fs, net::IpAddr, path::Path, process::Command,
+    time::Duration,
+};
 
 use crate::error::ContextError;
 
@@ -8,6 +11,7 @@ use super::{
     progress::{self, Spinner},
 };
 use serde::Deserialize;
+use serde_json::json;
 
 #[derive(Debug, Clone)]
 pub struct ImageMetadata {
@@ -94,6 +98,7 @@ pub fn run(requested_bump: Bump) -> Result<(), Box<dyn Error>> {
     run_release(requested_bump, &DeployAction::Update)
 }
 
+#[allow(clippy::too_many_lines)]
 pub fn run_release(requested_bump: Bump, action: &DeployAction) -> Result<(), Box<dyn Error>> {
     let bump = match requested_bump {
         Bump::Auto => auto_bump()?,
@@ -153,7 +158,7 @@ pub fn run_release(requested_bump: Bump, action: &DeployAction) -> Result<(), Bo
     }
     if let Some(image) = &docker_image {
         progress::step(&format!("Building and pushing {image}:{version}"));
-        build_and_push_image(image, &version)?;
+        build_and_push_image(Path::new("."), image, &version)?;
     }
     if let Some(upload) = &upload {
         upload.publish(&version)?;
@@ -175,23 +180,37 @@ pub fn run_release(requested_bump: Bump, action: &DeployAction) -> Result<(), Bo
             DeployAction::Update => "deployed",
             DeployAction::Create { .. } => "created",
         };
-        println!(
-            "bumped {} to {version}; released {image}; {outcome} {}",
-            project.manifest_path(),
-            deployment.target.host
+        progress::done(
+            &format!(
+                "bumped {} to {version}; released {image}; {outcome} {}",
+                project.manifest_path(),
+                deployment.target.host
+            ),
+            json!({
+                "version": version,
+                "image": image,
+                "host": deployment.target.host,
+                "action": outcome,
+            }),
         );
         return Ok(());
     }
 
     if let Some(image) = docker_image {
-        println!(
-            "bumped {} to {version}; released {image}:{version}",
-            project.manifest_path()
+        progress::done(
+            &format!(
+                "bumped {} to {version}; released {image}:{version}",
+                project.manifest_path()
+            ),
+            json!({ "version": version, "image": format!("{image}:{version}"), "host": null, "action": null }),
         );
     } else {
-        println!(
-            "bumped {} to {version}; skipped Docker build (no Dockerfile found)",
-            project.manifest_path()
+        progress::done(
+            &format!(
+                "bumped {} to {version}; skipped Docker build (no Dockerfile found)",
+                project.manifest_path()
+            ),
+            json!({ "version": version, "image": null, "host": null, "action": null }),
         );
     }
     Ok(())
@@ -795,8 +814,14 @@ fn lockfile_with_package_version(
     Ok(result)
 }
 
-fn build_and_push_image(image: &str, version: &str) -> Result<(), Box<dyn Error>> {
-    run_command(
+/// Builds the Dockerfile in `dir` and pushes it under the version and `latest` tags.
+pub(crate) fn build_and_push_image(
+    dir: &Path,
+    image: &str,
+    version: &str,
+) -> Result<(), Box<dyn Error>> {
+    run_command_in(
+        dir,
         "docker",
         &[
             "buildx",
@@ -813,9 +838,11 @@ fn build_and_push_image(image: &str, version: &str) -> Result<(), Box<dyn Error>
 }
 
 fn run_command(program: &str, args: &[&str]) -> Result<(), Box<dyn Error>> {
-    let status = Command::new(program)
-        .args(args)
-        .status()
+    run_command_in(Path::new("."), program, args)
+}
+
+fn run_command_in(dir: &Path, program: &str, args: &[&str]) -> Result<(), Box<dyn Error>> {
+    let status = progress::run_command(Command::new(program).current_dir(dir).args(args))
         .map_err(|error| ContextError::new(format!("starting `{program}` for release"), error))?;
     if !status.success() {
         return Err(ContextError::new(

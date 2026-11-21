@@ -2,12 +2,13 @@
 //!
 //! The console serves one page on 127.0.0.1 and forwards `/up` and `/api/v1`
 //! requests to the server. The bearer key is added here, so it never reaches
-//! the browser. Git deploys under `/_console/repos` run on this machine: they
-//! clone the repository, build its image and push it, then ask the server to
-//! run it. Requests must use a loopback Host header and, when a browser sends
+//! the browser. Git deploys under `/_console/jobs` run on this machine: they
+//! clone the repository and run the `ino` release in the clone, with progress
+//! events the page polls for. Requests must use a loopback Host header and, when a browser sends
 //! an Origin, the console's own origin. That keeps other local origins, DNS
 //! rebinding and other websites out without a per-run token.
 
+mod jobs;
 mod repos;
 mod service;
 
@@ -79,9 +80,9 @@ struct ConsoleState {
     api_key: String,
     port: u16,
     client: reqwest::Client,
-    /// Serializes repository clones and deploys, which share folders and the
-    /// Docker build cache.
-    repo_lock: tokio::sync::Mutex<()>,
+    /// The Deploy tab's background job. Clones and releases share folders and
+    /// the Docker build cache, so only one runs at a time.
+    jobs: std::sync::Mutex<jobs::Jobs>,
 }
 
 impl ConsoleState {
@@ -136,7 +137,7 @@ async fn serve(
         api_key,
         port,
         client,
-        repo_lock: tokio::sync::Mutex::new(()),
+        jobs: std::sync::Mutex::new(jobs::Jobs::default()),
     });
     let http_server = HttpServer::new(move || {
         App::new()
@@ -164,8 +165,12 @@ fn configure(config: &mut web::ServiceConfig) {
         .route("/assets/app.css", web::get().to(stylesheet))
         .route("/assets/app.js", web::get().to(script))
         .route("/_console/session", web::get().to(session))
-        .route("/_console/repos/inspect", web::post().to(repos::inspect))
-        .route("/_console/repos/deploy", web::post().to(repos::deploy))
+        .route("/_console/jobs/check", web::post().to(repos::start_check))
+        .route(
+            "/_console/jobs/release",
+            web::post().to(repos::start_release),
+        )
+        .route("/_console/jobs/{id}", web::get().to(repos::status))
         .route("/up", web::get().to(forward))
         .route("/api/v1/{tail:.*}", web::route().to(forward));
 }

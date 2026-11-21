@@ -185,7 +185,12 @@ fn zig_manifest_version(manifest: &str) -> Option<&str> {
 }
 
 pub fn version_info() -> Result<VersionInfo, Box<dyn Error>> {
-    let repo = git2::Repository::discover(".").map_err(|error| {
+    version_info_in(std::path::Path::new("."))
+}
+
+/// The versions `ino new` prints, for the Git repository and project in `dir`.
+pub fn version_info_in(dir: &std::path::Path) -> Result<VersionInfo, Box<dyn Error>> {
+    let repo = git2::Repository::discover(dir).map_err(|error| {
         ContextError::new("finding the project Git repository", error)
             .with_suggestion("run this command from inside a Git working tree")
     })?;
@@ -206,7 +211,7 @@ pub fn version_info() -> Result<VersionInfo, Box<dyn Error>> {
         .to_string();
 
     Ok(VersionInfo {
-        semver: current_version()?,
+        semver: current_version_in(dir)?,
         autoincrement,
         commit_date,
         commit_hash: head.id().to_string(),

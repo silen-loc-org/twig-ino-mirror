@@ -63,7 +63,14 @@ pub enum OnceCommand {
 #[derive(Debug, Subcommand)]
 pub enum RemoteCommand {
     /// Release this project and create its new deployment app on the remote server
-    Create,
+    Create {
+        /// Read the app's environment from a KEY=VALUE file (`-` for stdin) instead of prompting
+        #[arg(long, value_name = "PATH")]
+        env_file: Option<std::path::PathBuf>,
+        /// Skip the confirmation prompts
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
