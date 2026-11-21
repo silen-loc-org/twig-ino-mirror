@@ -29,51 +29,106 @@
         </div>
       </header>
 
-      <main class="layout">
-        <section class="rail" aria-label="Apps">
-          <div class="rail-tools">
-            <label class="search">
-              <span class="visually-hidden">Search apps</span>
-              <input id="search" type="search" placeholder="Search by name or host" autocomplete="off" spellcheck="false" />
-              <kbd aria-hidden="true">/</kbd>
-            </label>
-            <div class="chips" role="group" aria-label="Filter apps">
-              <button class="chip" type="button" data-filter="all" aria-pressed="true">All <span class="count" id="count-all">0</span></button>
-              <button class="chip" type="button" data-filter="running" aria-pressed="false">Running <span class="count" id="count-running">0</span></button>
-              <button class="chip" type="button" data-filter="stopped" aria-pressed="false">Stopped <span class="count" id="count-stopped">0</span></button>
+      <nav class="views" role="tablist" aria-label="Views">
+        <button class="view" role="tab" type="button" data-view="apps" aria-selected="true">Apps</button>
+        <button class="view" role="tab" type="button" data-view="deploy" aria-selected="false">Deploy</button>
+        <button class="view" role="tab" type="button" data-view="logs" aria-selected="false">Logs</button>
+      </nav>
+
+      <main id="main">
+        <div class="layout" id="view-apps">
+          <section class="rail" aria-label="Apps">
+            <div class="rail-tools">
+              <label class="search">
+                <span class="visually-hidden">Search apps</span>
+                <input id="search" type="search" placeholder="Search by name or host" autocomplete="off" spellcheck="false" />
+                <kbd aria-hidden="true">/</kbd>
+              </label>
+              <div class="chips" role="group" aria-label="Filter apps">
+                <button class="chip" type="button" data-filter="all" aria-pressed="true">All <span class="count" id="count-all">0</span></button>
+                <button class="chip" type="button" data-filter="running" aria-pressed="false">Running <span class="count" id="count-running">0</span></button>
+                <button class="chip" type="button" data-filter="stopped" aria-pressed="false">Stopped <span class="count" id="count-stopped">0</span></button>
+              </div>
             </div>
-          </div>
-          <ul class="app-list" id="app-list"></ul>
-          <p class="rail-empty" id="rail-empty" hidden></p>
+            <ul class="app-list" id="app-list"></ul>
+            <p class="rail-empty" id="rail-empty" hidden></p>
+          </section>
+
+          <section class="stage" id="stage">
+            <div class="welcome" id="welcome">
+              <span class="welcome-mark" aria-hidden="true"></span>
+              <h2>Pick an app to tend to it</h2>
+              <p>Environment variables, logs, settings and a small console live beside each app. Nothing leaves this machine except calls to your Ino server.</p>
+            </div>
+
+            <article class="detail" id="detail" hidden>
+              <header class="detail-head">
+                <div class="detail-title">
+                  <p class="eyebrow" id="detail-eyebrow">App</p>
+                  <h2 id="detail-name"></h2>
+                  <a class="detail-url" id="detail-url" target="_blank" rel="noreferrer noopener"></a>
+                </div>
+                <span class="status" id="detail-status"></span>
+              </header>
+
+              <nav class="tabs" role="tablist" aria-label="Sections">
+                <button class="tab" role="tab" type="button" data-tab="env" aria-selected="true">Environment</button>
+                <button class="tab" role="tab" type="button" data-tab="overview" aria-selected="false">Overview</button>
+                <button class="tab" role="tab" type="button" data-tab="logs" aria-selected="false">Logs</button>
+                <button class="tab" role="tab" type="button" data-tab="console" aria-selected="false">Console</button>
+                <button class="tab" role="tab" type="button" data-tab="settings" aria-selected="false">Settings</button>
+              </nav>
+
+              <div class="panel" id="panel" role="tabpanel"></div>
+            </article>
+          </section>
+        </div>
+
+        <section class="welcome" id="view-deploy" aria-labelledby="deploy-title" hidden>
+          <span class="welcome-mark" aria-hidden="true"></span>
+          <p class="eyebrow">Deploy</p>
+          <h2 id="deploy-title">Coming soon</h2>
+          <p>Deploying from the console is on its way. Until then, plant a new app with New app.</p>
         </section>
 
-        <section class="stage" id="stage">
-          <div class="welcome" id="welcome">
-            <span class="welcome-mark" aria-hidden="true"></span>
-            <h2>Pick an app to tend to it</h2>
-            <p>Environment variables, logs, settings and a small console live beside each app. Nothing leaves this machine except calls to your Ino server.</p>
+        <section class="page" id="view-logs" aria-labelledby="logs-title" hidden>
+          <header class="page-head">
+            <div>
+              <p class="eyebrow">All apps</p>
+              <h2 id="logs-title">Logs</h2>
+            </div>
+            <p class="muted" id="feed-status" role="status"></p>
+          </header>
+
+          <div class="feed-toolbar">
+            <label class="search feed-search">
+              <span class="visually-hidden">Search log lines</span>
+              <input id="feed-search" type="search" placeholder="Search log lines" autocomplete="off" spellcheck="false" />
+              <kbd aria-hidden="true">/</kbd>
+            </label>
+            <select class="select" id="feed-app" aria-label="Show logs from"></select>
+            <div class="chips" role="group" aria-label="Filter by level">
+              <button class="chip" type="button" data-level="all" aria-pressed="true">All lines</button>
+              <button class="chip" type="button" data-level="problems" aria-pressed="false">Warnings and errors</button>
+            </div>
           </div>
 
-          <article class="detail" id="detail" hidden>
-            <header class="detail-head">
-              <div class="detail-title">
-                <p class="eyebrow" id="detail-eyebrow">App</p>
-                <h2 id="detail-name"></h2>
-                <a class="detail-url" id="detail-url" target="_blank" rel="noreferrer noopener"></a>
-              </div>
-              <span class="status" id="detail-status"></span>
-            </header>
+          <div class="feed-toolbar">
+            <select class="select" id="feed-tail" aria-label="Lines per app">
+              <option value="100">Last 100 lines per app</option>
+              <option value="300">Last 300 lines per app</option>
+              <option value="500">Last 500 lines per app</option>
+            </select>
+            <button class="btn small ghost" id="feed-refresh" type="button">Refresh</button>
+            <button class="btn small ghost" id="feed-copy" type="button">Copy shown</button>
+            <label class="switch">
+              <input id="feed-follow" type="checkbox" />
+              Follow
+            </label>
+          </div>
 
-            <nav class="tabs" role="tablist" aria-label="Sections">
-              <button class="tab" role="tab" type="button" data-tab="env" aria-selected="true">Environment</button>
-              <button class="tab" role="tab" type="button" data-tab="overview" aria-selected="false">Overview</button>
-              <button class="tab" role="tab" type="button" data-tab="logs" aria-selected="false">Logs</button>
-              <button class="tab" role="tab" type="button" data-tab="console" aria-selected="false">Console</button>
-              <button class="tab" role="tab" type="button" data-tab="settings" aria-selected="false">Settings</button>
-            </nav>
-
-            <div class="panel" id="panel" role="tabpanel"></div>
-          </article>
+          <p class="note quiet" id="feed-note" hidden></p>
+          <div class="terminal feed" id="feed-output" tabindex="0" aria-label="Log lines"></div>
         </section>
       </main>
     </div>

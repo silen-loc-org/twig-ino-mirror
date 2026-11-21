@@ -8,7 +8,11 @@
   const NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
   const POLL_MS = 15000;
   const FOLLOW_MS = 3000;
+  const FEED_FOLLOW_MS = 5000;
   const RESTART_WAIT_MS = 90000;
+  const ERROR_WORDS = /\b(error|errors|err|fatal|panic|exception|traceback|critical)\b/i;
+  const WARNING_WORDS = /\b(warn|warning|warnings|fail|failed|failure)\b/i;
+  const STAMP_PATTERN = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?Z /;
 
   const ICONS = {
     eye: "M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z M12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Z",
@@ -23,6 +27,7 @@
 
   const state = {
     apps: [],
+    view: "apps",
     filter: "all",
     query: "",
     selected: null,
@@ -30,6 +35,19 @@
     tab: "env",
     env: null,
     logs: { tail: 100, follow: false, timer: null },
+    feed: {
+      app: "all",
+      tail: 100,
+      query: "",
+      problems: false,
+      follow: false,
+      timer: null,
+      run: 0,
+      lines: [],
+      notes: [],
+      shown: [],
+      updated: null,
+    },
     exec: { history: [], last: null },
   };
 
@@ -104,6 +122,15 @@
   function setLink(level, text) {
     $("link-state").dataset.state = level;
     $("link-text").textContent = text;
+  }
+
+  async function copyText(text, message = "Copied.") {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(message);
+    } catch {
+      toast("Could not copy. Select the text and copy it by hand.", "warn");
+    }
   }
 
   // ---------- API ----------
@@ -228,6 +255,7 @@
       state.apps = apps;
       setLink("ok", "Connected");
       renderRail();
+      if (state.view === "logs") renderFeedSources();
       if (state.selected && state.detail) {
         const summary = apps.find((app) => app.host === state.selected);
         if (summary) {
@@ -294,6 +322,11 @@
     );
   }
 
+  /** Apps in rail order: the Ino server last, then by name and host. */
+  function sortApps(apps) {
+    return [...apps].sort((a, b) => Number(a.isServer) - Number(b.isServer) || a.name.localeCompare(b.name) || a.host.localeCompare(b.host));
+  }
+
   function renderRail() {
     const running = state.apps.filter((app) => app.running).length;
     $("count-all").textContent = String(state.apps.length);
@@ -301,13 +334,14 @@
     $("count-stopped").textContent = String(state.apps.length - running);
 
     const query = state.query.trim().toLowerCase();
-    const visible = state.apps
-      .filter((app) => state.filter === "all" || (state.filter === "running") === app.running)
-      .filter((app) => {
-        if (!query) return true;
-        return [app.name, app.host, app.image].some((field) => field.toLowerCase().includes(query));
-      })
-      .sort((a, b) => Number(a.isServer) - Number(b.isServer) || a.name.localeCompare(b.name) || a.host.localeCompare(b.host));
+    const visible = sortApps(
+      state.apps
+        .filter((app) => state.filter === "all" || (state.filter === "running") === app.running)
+        .filter((app) => {
+          if (!query) return true;
+          return [app.name, app.host, app.image].some((field) => field.toLowerCase().includes(query));
+        }),
+    );
 
     $("app-list").replaceChildren(...visible.map(appCard));
     const empty = $("rail-empty");
@@ -829,7 +863,7 @@
   function syncFollow() {
     clearInterval(state.logs.timer);
     state.logs.timer = null;
-    if (state.tab === "logs" && state.logs.follow && state.selected) {
+    if (state.view === "apps" && state.tab === "logs" && state.logs.follow && state.selected) {
       state.logs.timer = setInterval(fetchLogs, FOLLOW_MS);
     }
   }
@@ -892,6 +926,267 @@
     } catch (error) {
       if (!(await recoverFromRestart(error))) reportError(error, { quiet: state.logs.follow });
     }
+  }
+
+  // ---------- Views ----------
+
+  function setView(view) {
+    state.view = view;
+    document.querySelectorAll(".view").forEach((tab) => {
+      tab.setAttribute("aria-selected", String(tab.dataset.view === view));
+    });
+    $("view-apps").hidden = view !== "apps";
+    $("view-deploy").hidden = view !== "deploy";
+    $("view-logs").hidden = view !== "logs";
+    syncFollow();
+    syncFeedFollow();
+    if (view === "logs") {
+      renderFeedSources();
+      fetchFeed();
+    }
+  }
+
+  /** Refreshes what the current view shows. */
+  async function refreshCurrent() {
+    if (state.view === "logs") {
+      await loadApps({ quiet: true });
+      await fetchFeed();
+    } else {
+      await refreshAll();
+    }
+  }
+
+  // ---------- All logs ----------
+
+  function syncFeedFollow() {
+    clearInterval(state.feed.timer);
+    state.feed.timer = null;
+    if (state.view === "logs" && state.feed.follow) {
+      state.feed.timer = setInterval(fetchFeed, FEED_FOLLOW_MS);
+    }
+  }
+
+  /** Lists every app, the Ino server included, in the source picker. Keeps the picked app when it still exists. */
+  function renderFeedSources() {
+    const select = $("feed-app");
+    const apps = sortApps(state.apps);
+    const signature = apps.map((app) => app.host).join("\n");
+    if (select.dataset.signature !== signature) {
+      select.dataset.signature = signature;
+      select.replaceChildren(
+        el("option", { value: "all" }, "All apps"),
+        ...apps.map((app) => el("option", { value: app.host }, app.isServer ? `${app.name} · Ino server` : app.name)),
+      );
+    }
+    if (state.feed.app !== "all" && !apps.some((app) => app.host === state.feed.app)) {
+      state.feed.app = "all";
+      fetchFeed();
+    }
+    select.value = state.feed.app;
+  }
+
+  /** Splits one app's output into lines. The trailing newline does not start an extra line. */
+  function splitLines(output) {
+    if (!output) return [];
+    return output.replace(/\r?\n$/, "").split(/\r?\n/);
+  }
+
+  /** Takes the RFC 3339 time Docker puts in front of a line. Servers that predate timestamps send none. */
+  function splitStamp(line) {
+    const match = STAMP_PATTERN.exec(line);
+    if (!match) return { time: null, text: line };
+    const millis = Date.parse(`${match[1]}Z`) + Number(`${match[2] || ""}000`.slice(0, 3));
+    return { time: millis, text: line.slice(match[0].length) };
+  }
+
+  /** Shows the clock time, with the date when the line is not from today. */
+  function formatStamp(millis) {
+    const date = new Date(millis);
+    const clock = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+    const day = date.toDateString() === new Date().toDateString()
+      ? ""
+      : `${date.toLocaleDateString([], { month: "short", day: "numeric" })} `;
+    return `${day}${clock}.${String(date.getMilliseconds()).padStart(3, "0")}`;
+  }
+
+  function levelOf(text) {
+    if (ERROR_WORDS.test(text)) return "error";
+    if (WARNING_WORDS.test(text)) return "warn";
+    return "";
+  }
+
+  /** Reads the tail of each selected app's logs. Each app is read on its own, so one failure does not hide the rest. */
+  async function fetchFeed() {
+    if (state.view !== "logs") return;
+    const { app, tail } = state.feed;
+    const run = state.feed.run + 1;
+    state.feed.run = run;
+    const targets = sortApps(state.apps).filter((item) => app === "all" || item.host === app);
+    $("feed-status").textContent = "Loading…";
+    if (targets.length === 0) {
+      state.feed.lines = [];
+      state.feed.notes = [];
+      state.feed.updated = new Date();
+      renderFeed();
+      return;
+    }
+
+    const results = await Promise.allSettled(
+      targets.map((item) => api(`${appPath(item.host)}/logs?tail=${tail}&timestamps=true`)),
+    );
+    if (run !== state.feed.run || state.view !== "logs") return;
+
+    const lines = [];
+    const notes = [];
+    let unreachable = null;
+    results.forEach((result, index) => {
+      const item = targets[index];
+      if (result.status === "rejected") {
+        if (result.reason.code === "server_unreachable") unreachable = result.reason;
+        notes.push(`${item.name} could not be read: ${result.reason.message}`);
+        return;
+      }
+      if (result.value.truncated) {
+        notes.push(`${item.name} shows its newest output; older lines were cut to keep the response small.`);
+      }
+      // An untimed line takes the time of the line before it, so it stays in place.
+      let time = 0;
+      for (const raw of splitLines(result.value.output)) {
+        const stamp = splitStamp(raw);
+        if (stamp.time !== null) time = stamp.time;
+        lines.push({
+          app: item.host,
+          label: item.name,
+          time,
+          known: stamp.time !== null,
+          text: stamp.text,
+          level: levelOf(stamp.text),
+        });
+      }
+    });
+    if (unreachable && (await recoverFromRestart(unreachable))) return;
+    // Apps are merged oldest first. The sort is stable, so untimed lines keep their app order.
+    lines.sort((a, b) => a.time - b.time);
+
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure) reportError(failure.reason, { quiet: true });
+    state.feed.lines = lines;
+    state.feed.notes = notes;
+    state.feed.updated = new Date();
+    renderFeed();
+  }
+
+  /** Wraps each case-insensitive match of the search in a mark element. */
+  function highlight(text, needle) {
+    if (!needle) return [text];
+    const lower = text.toLowerCase();
+    // Lowercasing can change the length of some characters, which would shift the matches.
+    if (lower.length !== text.length) return [text];
+    const parts = [];
+    let cursor = 0;
+    let index = lower.indexOf(needle);
+    while (index !== -1) {
+      if (index > cursor) parts.push(text.slice(cursor, index));
+      parts.push(el("mark", {}, text.slice(index, index + needle.length)));
+      cursor = index + needle.length;
+      index = lower.indexOf(needle, cursor);
+    }
+    if (cursor < text.length) parts.push(text.slice(cursor));
+    return parts;
+  }
+
+  function feedLine(line, needle) {
+    return el(
+      "div",
+      { class: "feed-line", "data-level": line.level },
+      el("span", { class: "feed-time" }, line.known ? formatStamp(line.time) : ""),
+      el("span", { class: "feed-app", title: line.label }, line.label),
+      el("span", { class: "feed-text" }, highlight(line.text, needle)),
+    );
+  }
+
+  /** Applies the search and level filters to the fetched lines. Nothing is fetched again. */
+  function renderFeed() {
+    const { lines, notes, query, problems, updated } = state.feed;
+    const needle = query.trim().toLowerCase();
+    const shown = lines.filter(
+      (line) => (!problems || line.level !== "") && (!needle || line.text.toLowerCase().includes(needle)),
+    );
+    state.feed.shown = shown;
+
+    const output = $("feed-output");
+    const pinned = output.scrollTop + output.clientHeight >= output.scrollHeight - 24;
+    output.replaceChildren(...shown.map((line) => feedLine(line, needle)));
+    if (shown.length === 0) {
+      let message = "No lines match this filter.";
+      if (state.apps.length === 0) message = "No apps yet. Logs show up here once an app is planted.";
+      else if (lines.length === 0) message = "No log lines yet.";
+      output.append(el("p", { class: "feed-empty" }, message));
+    }
+    if (state.feed.follow || pinned) output.scrollTop = output.scrollHeight;
+
+    $("feed-status").textContent = updated
+      ? `${shown.length} of ${plural(lines.length, "line")} shown · updated ${updated.toLocaleTimeString()}`
+      : "";
+    const note = $("feed-note");
+    note.hidden = notes.length === 0;
+    note.textContent = notes.join(" ");
+  }
+
+  function copyShownLines() {
+    const shown = state.feed.shown;
+    if (shown.length === 0) {
+      toast("No lines to copy.", "warn");
+      return;
+    }
+    const text = shown
+      .map((line) => `${line.known ? `${formatStamp(line.time)} ` : ""}${line.label} ${line.text}`)
+      .join("\n");
+    copyText(text, `Copied ${plural(shown.length, "line")}.`);
+  }
+
+  function initFeed() {
+    $("feed-search").addEventListener("input", (event) => {
+      state.feed.query = event.target.value;
+      renderFeed();
+    });
+    $("feed-search").addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && event.target.value) {
+        event.target.value = "";
+        state.feed.query = "";
+        renderFeed();
+      }
+    });
+    document.querySelectorAll("#view-logs .chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        state.feed.problems = chip.dataset.level === "problems";
+        document.querySelectorAll("#view-logs .chip").forEach((other) => {
+          other.setAttribute("aria-pressed", String(other === chip));
+        });
+        renderFeed();
+      });
+    });
+    $("feed-app").addEventListener("change", (event) => {
+      state.feed.app = event.target.value;
+      fetchFeed();
+    });
+    $("feed-tail").addEventListener("change", (event) => {
+      state.feed.tail = Number(event.target.value);
+      fetchFeed();
+    });
+    $("feed-refresh").addEventListener("click", refreshCurrent);
+    $("feed-copy").addEventListener("click", copyShownLines);
+    $("feed-follow").addEventListener("change", (event) => {
+      state.feed.follow = event.target.checked;
+      syncFeedFollow();
+      if (state.feed.follow) fetchFeed();
+    });
+  }
+
+  function initViews() {
+    document.querySelectorAll(".view").forEach((tab) => {
+      tab.addEventListener("click", () => setView(tab.dataset.view));
+    });
   }
 
   // ---------- Console (exec) ----------
@@ -1176,6 +1471,7 @@
         });
         $("new-app-dialog").close();
         toast(`Planted ${created.name} at ${created.host}.`);
+        setView("apps");
         await loadApps({ quiet: true });
         selectApp(created.host);
       } catch (error) {
@@ -1228,10 +1524,10 @@
         renderRail();
       }
     });
-    document.querySelectorAll(".chip").forEach((chip) => {
+    document.querySelectorAll(".rail .chip").forEach((chip) => {
       chip.addEventListener("click", () => {
         state.filter = chip.dataset.filter;
-        document.querySelectorAll(".chip").forEach((other) => {
+        document.querySelectorAll(".rail .chip").forEach((other) => {
           other.setAttribute("aria-pressed", String(other === chip));
         });
         renderRail();
@@ -1247,6 +1543,8 @@
   function init() {
     initRail();
     initDialogs();
+    initViews();
+    initFeed();
 
     document.querySelectorAll(".tab").forEach((tab) => {
       tab.addEventListener("click", () => {
@@ -1255,7 +1553,7 @@
       });
     });
 
-    $("refresh-btn").addEventListener("click", refreshAll);
+    $("refresh-btn").addEventListener("click", refreshCurrent);
     $("new-app-btn").addEventListener("click", openNewApp);
 
     document.addEventListener("keydown", (event) => {
@@ -1263,11 +1561,11 @@
       if (document.querySelector("dialog[open]") || isTyping()) return;
       if (event.key === "/") {
         event.preventDefault();
-        $("search").focus();
+        $(state.view === "logs" ? "feed-search" : "search").focus();
       } else if (event.key === "n") {
         openNewApp();
       } else if (event.key === "r") {
-        refreshAll();
+        refreshCurrent();
       }
     });
 

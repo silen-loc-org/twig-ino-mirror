@@ -59,7 +59,7 @@ pub trait AppManager: Send + Sync {
     fn restart(&self, host: String) -> DeployFuture<'_>;
     fn remove(&self, host: String, remove_data: bool) -> RemoveFuture<'_>;
     fn exec(&self, host: String, command: Vec<String>) -> ExecFuture<'_>;
-    fn logs(&self, host: String, tail: u16) -> LogsFuture<'_>;
+    fn logs(&self, host: String, tail: u16, timestamps: bool) -> LogsFuture<'_>;
 }
 
 pub struct NamespaceManager {
@@ -199,12 +199,13 @@ impl AppManager for NamespaceManager {
         })
     }
 
-    fn logs(&self, host: String, tail: u16) -> LogsFuture<'_> {
+    fn logs(&self, host: String, tail: u16, timestamps: bool) -> LogsFuture<'_> {
         Box::pin(async move {
             let mut namespace = self.namespace.lock().await;
             namespace.refresh().await?;
             let output =
-                operations::logs_api(&namespace, &host, tail, MAX_API_OUTPUT_BYTES).await?;
+                operations::logs_api(&namespace, &host, tail, timestamps, MAX_API_OUTPUT_BYTES)
+                    .await?;
             Ok(LogsResponse {
                 output: output.output,
                 truncated: output.truncated,
@@ -346,6 +347,9 @@ pub struct LogsResponse {
 #[derive(Deserialize, Default)]
 struct LogsQuery {
     tail: Option<u16>,
+    /// Prefixes each line of `output` with its RFC 3339 time.
+    #[serde(default)]
+    timestamps: bool,
 }
 
 impl DeploySettings {
@@ -716,7 +720,11 @@ async fn logs_app(
         .tail
         .unwrap_or(DEFAULT_LOG_TAIL)
         .clamp(1, MAX_LOG_TAIL);
-    match state.app_manager.logs(host.into_inner(), tail).await {
+    match state
+        .app_manager
+        .logs(host.into_inner(), tail, query.timestamps)
+        .await
+    {
         Ok(logs) => HttpResponse::Ok().json(logs),
         Err(error) => error_response(&error),
     }
@@ -993,11 +1001,16 @@ mod tests {
             })
         }
 
-        fn logs(&self, _host: String, tail: u16) -> LogsFuture<'_> {
+        fn logs(&self, _host: String, tail: u16, timestamps: bool) -> LogsFuture<'_> {
             self.requested_tails.lock().unwrap().push(tail);
-            Box::pin(async {
+            let output = if timestamps {
+                "2026-11-21T14:03:04.123456789Z app log"
+            } else {
+                "app log"
+            };
+            Box::pin(async move {
                 Ok(LogsResponse {
-                    output: "app log".into(),
+                    output: output.into(),
                     truncated: false,
                 })
             })
@@ -1341,6 +1354,28 @@ mod tests {
         .await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(*requested_tails.lock().unwrap(), [500, 100]);
+
+        let response = actix_test::call_service(
+            &app,
+            actix_test::TestRequest::get()
+                .uri("/api/v1/apps/writer.example.test/logs?timestamps=true")
+                .insert_header(("Authorization", "Bearer test-secret"))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let logs: serde_json::Value = actix_test::read_body_json(response).await;
+        assert_eq!(logs["output"], "2026-11-21T14:03:04.123456789Z app log");
+
+        let response = actix_test::call_service(
+            &app,
+            actix_test::TestRequest::get()
+                .uri("/api/v1/apps/writer.example.test/logs?timestamps=maybe")
+                .insert_header(("Authorization", "Bearer test-secret"))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     #[test]

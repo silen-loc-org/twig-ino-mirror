@@ -525,10 +525,13 @@ impl DockerEngine {
         })
     }
 
+    /// Reads the last `tail` lines. With `timestamps`, each line starts with
+    /// its RFC 3339 time and a space, as Docker writes it.
     pub async fn logs_bounded(
         &self,
         container_id: &str,
         tail: u16,
+        timestamps: bool,
         max_bytes: usize,
     ) -> Result<BoundedLogs, OnceError> {
         use futures_util::StreamExt;
@@ -538,6 +541,7 @@ impl DockerEngine {
             .follow(false)
             .stdout(true)
             .stderr(true)
+            .timestamps(timestamps)
             .tail(&tail)
             .build();
         let mut stream = self.client.logs(container_id, Some(options));

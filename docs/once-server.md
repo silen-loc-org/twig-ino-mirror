@@ -52,7 +52,7 @@ The server exposes:
 | `POST /api/v1/apps/{host}/restart` | `Authorization: Bearer <INO_API_KEY>` | `200` refreshed app summary |
 | `DELETE /api/v1/apps/{host}?remove_data=false` | `Authorization: Bearer <INO_API_KEY>` | `204`; app data is retained by default |
 | `POST /api/v1/apps/{host}/exec` | `Authorization: Bearer <INO_API_KEY>` | `200` exit code and separate stdout/stderr, even for a nonzero exit |
-| `GET /api/v1/apps/{host}/logs?tail=100` | `Authorization: Bearer <INO_API_KEY>` | `200` bounded log output |
+| `GET /api/v1/apps/{host}/logs?tail=100&timestamps=false` | `Authorization: Bearer <INO_API_KEY>` | `200` bounded log output; with `timestamps=true`, each line starts with its RFC 3339 time and a space |
 
 Missing or invalid bearer credentials receive a JSON `401` response. App
 summaries include name, hostname, image, running state, URL, and `isServer`.

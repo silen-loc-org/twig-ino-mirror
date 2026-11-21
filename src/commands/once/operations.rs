@@ -492,12 +492,13 @@ pub async fn logs_api(
     namespace: &Namespace,
     host: &str,
     tail: u16,
+    timestamps: bool,
     max_bytes: usize,
 ) -> Result<super::docker::BoundedLogs, OnceError> {
     let app = application(namespace, host)?;
     namespace
         .engine
-        .logs_bounded(&app.container_id, tail, max_bytes)
+        .logs_bounded(&app.container_id, tail, timestamps, max_bytes)
         .await
 }
 
