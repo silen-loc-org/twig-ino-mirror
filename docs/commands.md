@@ -1,0 +1,127 @@
+# Commands
+
+## Output all versions
+
+Run `ino new` to print the package semver, commit-count autoincrement, latest
+commit date, and full commit hash.
+
+## Agent deployment skill
+
+Run `ino skill` to print a reusable agent skill in Markdown. Give it to an agent
+to build or adapt an app for Once, prepare the root `Dockerfile` and deployment
+labels, and check readiness before release. The skill covers port 80, `/up`,
+persistent `/storage`, and the labels Ino reads when `ino` builds, pushes, and
+deploys the app. `ino skill` only prints instructions; running `ino` with no
+subcommand remains the existing release command.
+
+## Run commands with injected version environment variables
+
+Run `ino exec <command...>` to execute a command with all determined versions
+injected into its environment. Both the `INO_*` and `VERSION_*` forms are set:
+`INO_VERSION`/`VERSION`, `INO_SEMVER`/`VERSION_SEMVER`,
+`INO_AUTOINCREMENT`/`VERSION_AUTOINCREMENT`, `INO_COMMIT_DATE`/
+`VERSION_COMMIT_DATE`, and `INO_COMMIT_HASH`/`VERSION_COMMIT_HASH`.
+
+Example:
+```bash
+ino exec npm run build
+```
+
+## Manage applications with Once-compatible commands
+
+`ino once` is a native Rust port of the non-interactive Once CLI, targeting
+Basecamp Once v0.3.4. It talks directly to Docker Engine and does not invoke or
+require the upstream `once` executable. It discovers apps managed by Once in
+the same Docker namespace (default: `once`), using their existing container
+metadata and persistent volumes; no adoption or redeployment is needed. Run
+Ino on the host with access to the same Docker daemon and namespace.
+
+The Once TUI, dashboard, and interactive first-run installer are not included.
+Running `ino once` with no subcommand prints help. `ino` with no subcommand
+continues to perform its existing automatic release.
+
+Examples:
+
+```bash
+# Inspect and operate on existing apps
+ino once list
+ino once start books.example.com
+ino once exec books.example.com bin/rails console
+
+# Deploy an image through Once's proxy and persistent-storage conventions
+ino once deploy ghcr.io/basecamp/writebook:latest \
+  --host books.example.com \
+  --env RAILS_LOG_TO_STDOUT=true \
+  --backup-path /var/backups/writebook \
+  --auto-backup
+
+# Back up, restore, and update settings/image
+ino once backup books.example.com ./writebook.tar.gz
+ino once restore ./writebook.tar.gz
+ino once update books.example.com --smtp-server smtp.example.com
+
+# Removal preserves app data unless explicitly requested
+ino once remove books.example.com
+ino once remove books.example.com --remove-data
+ino once teardown --remove-data
+```
+
+Deploy/update settings support the Once-compatible hostname/TLS, environment,
+SMTP, CPU/memory, automatic update/backup, backup path, and registry credential
+flags. Use `--registry-password-stdin` to avoid putting a registry password in
+the command line. Key operations are available as `ino once keys reset` and
+`ino once keys set`.
+
+Background tasks run every five minutes when installed as a system service.
+Use `ino once background run --once --no-self-update` for a single foreground
+check. Eligible app image updates and automatic backups are attempted at most
+once every 24 hours, with backup retention trimmed to 30 days. Installing the
+service requires root. If an upstream Once background
+service already exists, Ino refuses to start a second scheduler; explicitly
+use `ino once background install --take-over-once` to stop/disable that service
+before installing Ino's. Uninstalling Ino does not silently re-enable Once.
+
+`ino once self-update` runs Cargo installation from the Git URL in
+`[package].repository` by default. Set `INO_SELF_UPDATE_SCRIPT` to execute a
+dedicated update script instead. The registry crate named `ino` is unrelated
+and is never used.
+
+The app proxy image `basecamp/kamal-proxy:once-01` and Docker Engine are
+required for deployment and routing. The compatibility target is pinned to
+Once v0.3.4; this port does not currently implement upstream's interactive UI.
+See [`once-cli.md`](once-cli.md) for the complete command, flag,
+compatibility, backup/restore, and background-service reference.
+
+## VPS server
+
+The initial VPS server tracer is built with Actix Web and runs as a
+Once-managed app. Build and publish the root `Dockerfile` image, then configure
+the server on a host with access to the Once Docker namespace:
+
+```sh
+INO_VERSION="$(ino once version | awk '{print $2}')"
+docker buildx build --push \
+  -t "silenloc/ino:${INO_VERSION}" -t silenloc/ino:latest .
+
+export INO_API_KEY="$(openssl rand -hex 32)"
+ino once server setup --host ino.example.com
+```
+
+Setup defaults to the version of the running `ino` binary. It mounts the Docker
+socket only into the server app and reconciles HTTPS routing through the
+existing Once proxy. `/up`, authenticated refreshed app summaries,
+`POST /api/v1/apps` deployment, and `PATCH /api/v1/apps/{host}` updates are
+available; start, stop, restart, safe removal, non-interactive exec, and bounded
+logs are also available. Each app's environment variables can be read and
+replaced through `/api/v1/apps/{host}/env`. Release-triggered updates run after
+the normal image push when both opt-in labels are present. Run
+`ino once server ui start --server https://ino.example.com` to manage the apps in a
+local browser page. See [`once-server.md`](once-server.md).
+
+For an app image to deploy after release, add both `ino.deploy.server` and
+`ino.deploy.host` Dockerfile labels and provide `INO_API_KEY` only in the local
+release environment. The server URL and app host are non-secret labels; the
+bearer key must never be baked into the image. For a brand-new app, run
+`ino once remote create` for the first deploy instead of `ino`; it releases the
+project and creates the app on the server, prompting before each step. See the
+[server guide](once-server.md) for details.

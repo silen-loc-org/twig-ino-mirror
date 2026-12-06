@@ -1,0 +1,35 @@
+name: Install ino
+description: Install a prebuilt ino binary from the GitHub release and add it to PATH. Runs on Linux x86_64 runners.
+
+inputs:
+  version:
+    description: Release tag to install, such as v1.2.2, or latest for the newest release.
+    required: false
+    default: latest
+  install-dir:
+    description: Directory to install ino into. Defaults to $HOME/.local/bin.
+    required: false
+    default: ""
+
+outputs:
+  path:
+    description: Full path to the installed ino binary.
+    value: ${{ steps.install.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install ino
+      id: install
+      shell: bash
+      env:
+        INO_VERSION: ${{ inputs.version }}
+        INO_INSTALL_DIR: ${{ inputs.install-dir }}
+      run: |
+        set -euo pipefail
+        install_dir="${INO_INSTALL_DIR:-$HOME/.local/bin}"
+        # The shared installer does the download, checksum check, and install.
+        # Put the install directory first on PATH so its PATH check passes.
+        PATH="$install_dir:$PATH" sh "$GITHUB_ACTION_PATH/../../scripts/install-release.sh"
+        echo "$install_dir" >> "$GITHUB_PATH"
+        echo "path=$install_dir/ino" >> "$GITHUB_OUTPUT"
