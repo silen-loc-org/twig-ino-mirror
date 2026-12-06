@@ -27,6 +27,20 @@ overwritten. The task then verifies that `ino` on PATH reports the version from
 `Cargo.toml`. Without mise, `cargo install --git https://twig.silenlocatelli.ch/twig/ino --locked`
 installs the same tool.
 
+#### Install a prebuilt release
+Install the latest published binary from GitHub without Rust. The script
+downloads `ino-<target>` and its `.sha256` file from the latest release, checks
+the checksum, and installs `ino` to `~/.local/bin`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/silen-loc-org/twig-ino-mirror/main/scripts/install-release.sh | sh
+```
+
+Set `INO_VERSION=v1.2.2` to install a specific release, or `INO_INSTALL_DIR` to
+choose another directory. Prebuilt binaries are published by the
+`Release binaries` GitHub workflow (`.github/workflows/release-binaries.yml`)
+when a `v*` tag is pushed. Currently only `x86_64-unknown-linux-gnu` is built.
+
 #### Release
 Run `ino` (or `ino auto`) to automatically bump the package version based on the
 latest conventional commit, build and push the Docker image if a `Dockerfile`
