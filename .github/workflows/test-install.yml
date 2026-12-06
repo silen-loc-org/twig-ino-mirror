@@ -1,0 +1,49 @@
+name: Test install
+
+# Checks that the prebuilt ino binary can be installed from the latest GitHub
+# release, both with the install script and with the install-ino action. Runs
+# on every push to main and on demand.
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install-script:
+    name: Install with scripts/install-release.sh
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@v4
+
+      - name: Run the install script
+        env:
+          INO_INSTALL_DIR: ${{ runner.temp }}/install-script/bin
+        run: |
+          set -euo pipefail
+          sh scripts/install-release.sh
+          "$INO_INSTALL_DIR/ino" --version
+
+  install-action:
+    name: Install with the install-ino action
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@v4
+
+      - name: Install ino with the action
+        id: install
+        uses: ./actions/install-ino
+        with:
+          install-dir: ${{ runner.temp }}/install-action/bin
+
+      - name: Check the installed binary
+        run: |
+          set -euo pipefail
+          test "${{ steps.install.outputs.path }}" = "${{ runner.temp }}/install-action/bin/ino"
+          ino --version
