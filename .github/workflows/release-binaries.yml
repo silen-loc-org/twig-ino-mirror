@@ -1,16 +1,15 @@
 name: Release binaries
 
 # Builds the ino binary and publishes it as a GitHub release named after the
-# version in Cargo.toml (tag `v<version>`). Runs only when Cargo.toml changes on
-# main. If that version already has a release, nothing is built or published,
-# so bump the version in Cargo.toml to get a new release.
+# version in Cargo.toml (tag `v<version>`). Runs on every commit pushed to main,
+# except commits whose message contains `chore:`. If that version already has a
+# release, nothing is built or published, so bump the version in Cargo.toml to
+# get a new release.
 
 on:
   push:
     branches:
       - main
-    paths:
-      - Cargo.toml
 
 permissions:
   contents: read
@@ -22,6 +21,8 @@ concurrency:
 jobs:
   version:
     name: Read the version
+    # Skipping this job skips build and publish too, since they need its output.
+    if: ${{ !contains(github.event.head_commit.message, 'chore:') }}
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.version.outputs.tag }}
