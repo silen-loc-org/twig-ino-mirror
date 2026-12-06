@@ -39,7 +39,8 @@ curl -fsSL https://raw.githubusercontent.com/silen-loc-org/twig-ino-mirror/main/
 Set `INO_VERSION=v1.2.2` to install a specific release, or `INO_INSTALL_DIR` to
 choose another directory. Prebuilt binaries are published by the
 `Release binaries` GitHub workflow (`.github/workflows/release-binaries.yml`)
-when a `v*` tag is pushed. Currently only `x86_64-unknown-linux-gnu` is built.
+when `Cargo.toml` changes on `main` and its version has no release yet. The
+release is tagged `v<version>`. Currently only `x86_64-unknown-linux-gnu` is built.
 
 #### Release
 Run `ino` (or `ino auto`) to automatically bump the package version based on the

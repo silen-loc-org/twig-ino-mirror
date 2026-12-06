@@ -1,33 +1,58 @@
 name: Release binaries
 
-# Builds the ino binary and attaches it to a GitHub release. Runs when a `v*`
-# tag is pushed, or manually with an existing tag. If the release does not
-# exist yet, it is created from the tag; otherwise the assets are replaced.
+# Builds the ino binary and publishes it as a GitHub release named after the
+# version in Cargo.toml (tag `v<version>`). Runs only when Cargo.toml changes on
+# main. If that version already has a release, nothing is built or published,
+# so bump the version in Cargo.toml to get a new release.
 
 on:
   push:
-    tags:
-      - "v*"
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: "Existing tag to build and publish, such as v1.2.2"
-        required: true
-        type: string
+    branches:
+      - main
+    paths:
+      - Cargo.toml
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-binaries-${{ github.event.inputs.tag || github.ref_name }}
+  group: release-binaries
   cancel-in-progress: false
 
-env:
-  TAG: ${{ github.event.inputs.tag || github.ref_name }}
-
 jobs:
+  version:
+    name: Read the version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      exists: ${{ steps.version.outputs.exists }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@v4
+
+      - name: Read the version and check for an existing release
+        id: version
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)"
+          [[ -n "$version" ]] || { echo "could not read version from Cargo.toml" >&2; exit 1; }
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            exists=true
+          else
+            exists=false
+          fi
+          echo "Version $version, release $tag exists: $exists"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "exists=$exists" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build ${{ matrix.target }}
+    needs: version
+    if: needs.version.outputs.exists == 'false'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: true
@@ -35,10 +60,8 @@ jobs:
         include:
           - target: x86_64-unknown-linux-gnu
     steps:
-      - name: Check out the tag
+      - name: Check out the commit
         uses: actions/checkout@v4
-        with:
-          ref: ${{ env.TAG }}
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -69,14 +92,16 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Publish to the GitHub release
-    needs: build
+    name: Publish the GitHub release
+    needs: [version, build]
+    if: needs.version.outputs.exists == 'false'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.version.outputs.tag }}
     steps:
       - name: Download the builds
         uses: actions/download-artifact@v4
@@ -85,12 +110,11 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Create or update the release
+      - name: Create the tag and release
         run: |
           set -euo pipefail
           ls -l dist
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
-          else
-            gh release create "$TAG" dist/* --verify-tag --title "$TAG" --generate-notes
-          fi
+          gh release create "$TAG" dist/* \
+            --target "$GITHUB_SHA" \
+            --title "$TAG" \
+            --generate-notes
